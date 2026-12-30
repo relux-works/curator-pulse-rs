@@ -1,0 +1,318 @@
+{
+  "schema_version": 2,
+  "project": "curator-pulse-rs",
+  "core_crate": "crates/pulse-core",
+  "aeneas_lean": "lean/PulseCore/PulseCore.lean",
+  "proofs_lean": "lean/PulseCore/Proofs.lean",
+  "check_axioms_lean": "lean/PulseCore/CheckAxioms.lean",
+  "lean_module": "PulseCore",
+  "llbc_stem": "pulse_core",
+  "aeneas_namespace": "pulse_core",
+  "proofs_module": "PulseCore.Proofs",
+  "check_axioms_module": "PulseCore.CheckAxioms",
+  "rule_id_regex": "^(?:\\| |- )`(CP-(?:VIS|SUP|RTE|POL|AUTH|VIEW|DELIV)-\\d{3})`(?: \\|| \\(`decided`\\):)",
+  "strict_fspec": true,
+  "strict_shell_seam": true,
+  "fspecs": [
+    "FSPEC-001",
+    "FSPEC-002",
+    "FSPEC-003"
+  ],
+  "specs": {
+    "FSPEC-001": "rev_bnl3dn3jq54crqcdggzvlif5jm",
+    "FSPEC-002": "rev_ykisugfvff72wcjf52lber75ny",
+    "FSPEC-003": "rev_couhajf6rvgthszsefdjkt5q3y",
+    "SPEC-001": "rev_flpn7dc2nwdei235losiu4jbsy",
+    "SPEC-002": "rev_pboss6p6doelgkx2yqziicaq64",
+    "SPEC-003": "rev_4imfak3cozxr63hpy7k66xmgeq",
+    "SPEC-004": "rev_lnva4nnw3mdtjuju3uxuberbky"
+  },
+  "shell_crates": [
+    "pulse-cli"
+  ],
+  "prebuild_bins_crates": [
+    "pulse-cli"
+  ],
+  "excluded_targets": [],
+  "proven": [
+    {
+      "spec_key": "FSPEC-001",
+      "spec_rev_id": "rev_bnl3dn3jq54crqcdggzvlif5jm",
+      "rule_id": "CP-VIS-001",
+      "rust_symbol": "pulse_core::visibility::effective_observe_mask",
+      "aeneas_def": "visibility.effective_observe_mask",
+      "lean_theorem": "PulseCore.Proofs.default_deny",
+      "check_axioms_gated": true,
+      "binding_kind": "direct_call"
+    },
+    {
+      "spec_key": "FSPEC-001",
+      "spec_rev_id": "rev_bnl3dn3jq54crqcdggzvlif5jm",
+      "rule_id": "CP-VIS-002",
+      "rust_symbol": "pulse_core::visibility::can_observe",
+      "aeneas_def": "visibility.can_observe",
+      "lean_theorem": "PulseCore.Proofs.projection_sound",
+      "check_axioms_gated": true,
+      "binding_kind": "direct_call"
+    },
+    {
+      "spec_key": "FSPEC-001",
+      "spec_rev_id": "rev_bnl3dn3jq54crqcdggzvlif5jm",
+      "rule_id": "CP-VIS-003",
+      "rust_symbol": "pulse_core::visibility::project_view",
+      "aeneas_def": "visibility.project_view",
+      "lean_theorem": "PulseCore.Proofs.projection_complete",
+      "check_axioms_gated": true,
+      "binding_kind": "direct_call"
+    },
+    {
+      "spec_key": "FSPEC-001",
+      "spec_rev_id": "rev_bnl3dn3jq54crqcdggzvlif5jm",
+      "rule_id": "CP-VIS-004",
+      "rust_symbol": "pulse_core::visibility::project_view",
+      "aeneas_def": "visibility.project_view",
+      "lean_theorem": "PulseCore.Proofs.hidden_graph_noninterference",
+      "check_axioms_gated": true,
+      "binding_kind": "direct_call"
+    },
+    {
+      "spec_key": "FSPEC-002",
+      "spec_rev_id": "rev_ykisugfvff72wcjf52lber75ny",
+      "rule_id": "CP-SUP-001",
+      "rust_symbol": "pulse_core::supervision::validate_supervision",
+      "aeneas_def": "supervision.validate_supervision",
+      "lean_theorem": "PulseCore.Proofs.no_self_supervision",
+      "check_axioms_gated": true,
+      "binding_kind": "direct_call"
+    },
+    {
+      "spec_key": "FSPEC-002",
+      "spec_rev_id": "rev_ykisugfvff72wcjf52lber75ny",
+      "rule_id": "CP-SUP-002",
+      "rust_symbol": "pulse_core::supervision::validate_supervision",
+      "aeneas_def": "supervision.validate_supervision",
+      "lean_theorem": "PulseCore.Proofs.accepted_graph_acyclic",
+      "check_axioms_gated": true,
+      "binding_kind": "direct_call"
+    },
+    {
+      "spec_key": "FSPEC-002",
+      "spec_rev_id": "rev_ykisugfvff72wcjf52lber75ny",
+      "rule_id": "CP-SUP-003",
+      "rust_symbol": "pulse_core::supervision::validate_policy",
+      "aeneas_def": "supervision.validate_policy",
+      "lean_theorem": "PulseCore.Proofs.nonroot_has_authorized_escalation",
+      "check_axioms_gated": true,
+      "binding_kind": "direct_call"
+    },
+    {
+      "spec_key": "FSPEC-002",
+      "spec_rev_id": "rev_ykisugfvff72wcjf52lber75ny",
+      "rule_id": "CP-SUP-004",
+      "rust_symbol": "pulse_core::supervision::escalation_chain",
+      "aeneas_def": "supervision.escalation_chain",
+      "lean_theorem": "PulseCore.Proofs.escalation_terminates",
+      "check_axioms_gated": true,
+      "binding_kind": "direct_call"
+    },
+    {
+      "spec_key": "FSPEC-003",
+      "spec_rev_id": "rev_couhajf6rvgthszsefdjkt5q3y",
+      "rule_id": "CP-RTE-001",
+      "rust_symbol": "pulse_core::routing::effective_message_mask",
+      "aeneas_def": "routing.effective_message_mask",
+      "lean_theorem": "PulseCore.Proofs.message_implies_observe",
+      "check_axioms_gated": true,
+      "binding_kind": "direct_call"
+    },
+    {
+      "spec_key": "FSPEC-003",
+      "spec_rev_id": "rev_couhajf6rvgthszsefdjkt5q3y",
+      "rule_id": "CP-RTE-002",
+      "rust_symbol": "pulse_core::routing::check_route",
+      "aeneas_def": "routing.check_route",
+      "lean_theorem": "PulseCore.Proofs.route_requires_grant",
+      "check_axioms_gated": true,
+      "binding_kind": "direct_call"
+    },
+    {
+      "spec_key": "FSPEC-003",
+      "spec_rev_id": "rev_couhajf6rvgthszsefdjkt5q3y",
+      "rule_id": "CP-RTE-003",
+      "rust_symbol": "pulse_core::routing::check_route",
+      "aeneas_def": "routing.check_route",
+      "lean_theorem": "PulseCore.Proofs.guest_gateway_only",
+      "check_axioms_gated": true,
+      "binding_kind": "direct_call"
+    },
+    {
+      "spec_key": "FSPEC-003",
+      "spec_rev_id": "rev_couhajf6rvgthszsefdjkt5q3y",
+      "rule_id": "CP-RTE-004",
+      "rust_symbol": "pulse_core::render::validate_label",
+      "aeneas_def": "render.validate_label",
+      "lean_theorem": "PulseCore.Proofs.projected_label_safe",
+      "check_axioms_gated": true,
+      "binding_kind": "direct_call"
+    },
+    {
+      "spec_key": "FSPEC-003",
+      "spec_rev_id": "rev_couhajf6rvgthszsefdjkt5q3y",
+      "rule_id": "CP-RTE-005",
+      "rust_symbol": "pulse_core::render::render_guide_block",
+      "aeneas_def": "render.render_guide_block",
+      "lean_theorem": "PulseCore.Proofs.projection_bounded",
+      "check_axioms_gated": true,
+      "binding_kind": "direct_call"
+    },
+    {
+      "spec_key": "FSPEC-003",
+      "spec_rev_id": "rev_couhajf6rvgthszsefdjkt5q3y",
+      "rule_id": "CP-RTE-006",
+      "rust_symbol": "pulse_core::routing::check_local_route",
+      "aeneas_def": "routing.check_local_route",
+      "lean_theorem": "PulseCore.Proofs.local_route_refines_full_route",
+      "check_axioms_gated": true,
+      "binding_kind": "direct_call"
+    }
+  ],
+  "conformance_only": [
+    {
+      "spec_key": "SPEC-001",
+      "spec_rev_id": "rev_flpn7dc2nwdei235losiu4jbsy",
+      "rule_id": "CP-POL-001",
+      "boundary_reason": "io",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_pol_001_topology_schema_bounds_and_hygiene"
+    },
+    {
+      "spec_key": "SPEC-001",
+      "spec_rev_id": "rev_flpn7dc2nwdei235losiu4jbsy",
+      "rule_id": "CP-POL-002",
+      "boundary_reason": "io",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_pol_002_policy_toml_strict_parsing_and_custody"
+    },
+    {
+      "spec_key": "SPEC-001",
+      "spec_rev_id": "rev_flpn7dc2nwdei235losiu4jbsy",
+      "rule_id": "CP-POL-003",
+      "boundary_reason": "cli",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_pol_003_complete_64x64_matrix_and_default_deny"
+    },
+    {
+      "spec_key": "SPEC-001",
+      "spec_rev_id": "rev_flpn7dc2nwdei235losiu4jbsy",
+      "rule_id": "CP-POL-004",
+      "boundary_reason": "os",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_pol_004_atomic_generation_publish_and_reindexed_noninterference"
+    },
+    {
+      "spec_key": "SPEC-001",
+      "spec_rev_id": "rev_flpn7dc2nwdei235losiu4jbsy",
+      "rule_id": "CP-POL-005",
+      "boundary_reason": "os",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal"
+    },
+    {
+      "spec_key": "SPEC-002",
+      "spec_rev_id": "rev_pboss6p6doelgkx2yqziicaq64",
+      "rule_id": "CP-AUTH-001",
+      "boundary_reason": "os",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_auth_001_ambient_env_cwd_arg_spoofing_ignored_and_refused"
+    },
+    {
+      "spec_key": "SPEC-002",
+      "spec_rev_id": "rev_pboss6p6doelgkx2yqziicaq64",
+      "rule_id": "CP-AUTH-002",
+      "boundary_reason": "os",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_auth_002_peercred_uds_and_dirfd_custody_checks"
+    },
+    {
+      "spec_key": "SPEC-002",
+      "spec_rev_id": "rev_pboss6p6doelgkx2yqziicaq64",
+      "rule_id": "CP-AUTH-003",
+      "boundary_reason": "os",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_auth_003_execution_class_isolation_and_ambiguous_denial"
+    },
+    {
+      "spec_key": "SPEC-002",
+      "spec_rev_id": "rev_pboss6p6doelgkx2yqziicaq64",
+      "rule_id": "CP-AUTH-004",
+      "boundary_reason": "os",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_auth_004_symlink_traversal_and_revocation_fail_closed"
+    },
+    {
+      "spec_key": "SPEC-003",
+      "spec_rev_id": "rev_4imfak3cozxr63hpy7k66xmgeq",
+      "rule_id": "CP-VIEW-001",
+      "boundary_reason": "io",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_view_001_directory_view_v1_closed_schema_and_guest_isolation"
+    },
+    {
+      "spec_key": "SPEC-003",
+      "spec_rev_id": "rev_4imfak3cozxr63hpy7k66xmgeq",
+      "rule_id": "CP-VIEW-002",
+      "boundary_reason": "cli",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_view_002_spec025_attach_provider_slot_directory_parity"
+    },
+    {
+      "spec_key": "SPEC-003",
+      "spec_rev_id": "rev_4imfak3cozxr63hpy7k66xmgeq",
+      "rule_id": "CP-VIEW-003",
+      "boundary_reason": "cli",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_view_003_guide_block_bounded_safe_and_zero_subprocesses"
+    },
+    {
+      "spec_key": "SPEC-003",
+      "spec_rev_id": "rev_4imfak3cozxr63hpy7k66xmgeq",
+      "rule_id": "CP-VIEW-004",
+      "boundary_reason": "cli",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_view_004_cli_whoami_peers_route_and_tampered_view_refusal"
+    },
+    {
+      "spec_key": "SPEC-004",
+      "spec_rev_id": "rev_lnva4nnw3mdtjuju3uxuberbky",
+      "rule_id": "CP-DELIV-001",
+      "boundary_reason": "os",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_deliv_001_independent_delivery_auth_and_revocation"
+    },
+    {
+      "spec_key": "SPEC-004",
+      "spec_rev_id": "rev_lnva4nnw3mdtjuju3uxuberbky",
+      "rule_id": "CP-DELIV-002",
+      "boundary_reason": "io",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_deliv_002_ack_only_schema_rejects_snapshot_fields"
+    },
+    {
+      "spec_key": "SPEC-004",
+      "spec_rev_id": "rev_lnva4nnw3mdtjuju3uxuberbky",
+      "rule_id": "CP-DELIV-003",
+      "boundary_reason": "io",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_deliv_003_advisory_readiness_25ms_deadline_and_unknown_fallback"
+    },
+    {
+      "spec_key": "SPEC-004",
+      "spec_rev_id": "rev_lnva4nnw3mdtjuju3uxuberbky",
+      "rule_id": "CP-DELIV-004",
+      "boundary_reason": "os",
+      "test_crate": "pulse-cli",
+      "test_symbol": "cp_deliv_004_release_latency_rss_and_zero_subprocess_budgets"
+    }
+  ],
+  "gap": []
+}

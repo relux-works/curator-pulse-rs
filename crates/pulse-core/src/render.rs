@@ -1,0 +1,251 @@
+//! Strict safe identifier validation and fixed-template bounded guide rendering
+//! (`FSPEC-003`: `CP-RTE-004`, `CP-RTE-005`).
+
+use crate::types::{
+    CoreError, LabelBuf, MAX_GUIDE_BYTES, MAX_GUIDE_PEERS_U8, MAX_LABEL_BYTES, NO_SEAT,
+    ProjectedView, RenderedGuide,
+};
+
+const HEADER_BYTES: [u8; 22] = [
+    b'#', b'#', b' ', b'F', b'l', b'e', b'e', b't', b' ', b'S', b'u', b'r', b'r', b'o', b'u',
+    b'n', b'd', b'i', b'n', b'g', b's', b'\n',
+];
+
+const PREFIX_ME: [u8; 12] = [
+    b'M', b'e', b' ', b' ', b' ', b' ', b' ', b' ', b' ', b' ', b' ', b' ',
+];
+
+const PREFIX_SUPERVISOR: [u8; 12] = [
+    b'S', b'u', b'p', b'e', b'r', b'v', b'i', b's', b'o', b'r', b' ', b' ',
+];
+
+const PREFIX_GATEWAY: [u8; 12] = [
+    b'G', b'a', b't', b'e', b'w', b'a', b'y', b' ', b' ', b' ', b' ', b' ',
+];
+
+const PREFIX_PEERS: [u8; 12] = [
+    b'P', b'e', b'e', b'r', b's', b' ', b' ', b' ', b' ', b' ', b' ', b' ',
+];
+
+const SUFFIX_MORE: [u8; 7] = [b',', b' ', b'+', b'm', b'o', b'r', b'e'];
+
+#[allow(clippy::manual_is_ascii_check, clippy::manual_range_contains)]
+pub(crate) fn is_label_first_byte(b: u8) -> bool {
+    (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9')
+}
+
+#[allow(clippy::manual_is_ascii_check, clippy::manual_range_contains)]
+pub(crate) fn is_label_byte(b: u8) -> bool {
+    (b >= b'a' && b <= b'z')
+        || (b >= b'0' && b <= b'9')
+        || b == b'.'
+        || b == b'_'
+        || b == b'-'
+}
+
+/// Validates a label against `[a-z0-9][a-z0-9._-]{0,63}` with no `..` sequence.
+pub fn validate_label(label: &LabelBuf) -> Result<(), CoreError> {
+    let len = label.len as usize;
+    if len == 0 || len > MAX_LABEL_BYTES {
+        return Err(CoreError::LabelInvalid);
+    }
+    if !is_label_first_byte(label.bytes[0]) {
+        return Err(CoreError::LabelInvalid);
+    }
+    let mut i: usize = 0;
+    while i < len {
+        let b = label.bytes[i];
+        if !is_label_byte(b) {
+            return Err(CoreError::LabelInvalid);
+        }
+        if i > 0 && label.bytes[i - 1] == b'.' && b == b'.' {
+            return Err(CoreError::LabelInvalid);
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_peer_labels(
+    peer_labels: &[LabelBuf; 6],
+    count: u8,
+) -> Result<(), CoreError> {
+    if count > MAX_GUIDE_PEERS_U8 {
+        return Err(CoreError::RenderBudgetExceeded);
+    }
+    let limit = count as usize;
+    let mut i: usize = 0;
+    while i < limit {
+        validate_label(&peer_labels[i])?;
+        i += 1;
+    }
+    Ok(())
+}
+
+pub(crate) fn push_byte(dst: &mut RenderedGuide, b: u8) -> Result<(), CoreError> {
+    let idx = dst.len as usize;
+    if idx >= MAX_GUIDE_BYTES {
+        return Err(CoreError::RenderBudgetExceeded);
+    }
+    dst.buf[idx] = b;
+    dst.len += 1;
+    Ok(())
+}
+
+pub(crate) fn push_header(dst: &mut RenderedGuide) -> Result<(), CoreError> {
+    let start = dst.len as usize;
+    if start > MAX_GUIDE_BYTES || MAX_GUIDE_BYTES - start < 22 {
+        return Err(CoreError::RenderBudgetExceeded);
+    }
+    let mut i: usize = 0;
+    while i < 22 {
+        dst.buf[start + i] = HEADER_BYTES[i];
+        i += 1;
+    }
+    dst.len = (start + 22) as u16;
+    Ok(())
+}
+
+pub(crate) fn push_prefix12(dst: &mut RenderedGuide, src: &[u8; 12]) -> Result<(), CoreError> {
+    let start = dst.len as usize;
+    if start > MAX_GUIDE_BYTES || MAX_GUIDE_BYTES - start < 12 {
+        return Err(CoreError::RenderBudgetExceeded);
+    }
+    let mut i: usize = 0;
+    while i < 12 {
+        dst.buf[start + i] = src[i];
+        i += 1;
+    }
+    dst.len = (start + 12) as u16;
+    Ok(())
+}
+
+pub(crate) fn push_more_suffix(dst: &mut RenderedGuide) -> Result<(), CoreError> {
+    let start = dst.len as usize;
+    if start > MAX_GUIDE_BYTES || MAX_GUIDE_BYTES - start < 7 {
+        return Err(CoreError::RenderBudgetExceeded);
+    }
+    let mut i: usize = 0;
+    while i < 7 {
+        dst.buf[start + i] = SUFFIX_MORE[i];
+        i += 1;
+    }
+    dst.len = (start + 7) as u16;
+    Ok(())
+}
+
+pub(crate) fn push_label(dst: &mut RenderedGuide, label: &LabelBuf) -> Result<(), CoreError> {
+    let len = label.len as usize;
+    if len == 0 || len > MAX_LABEL_BYTES {
+        return Err(CoreError::LabelInvalid);
+    }
+    let start = dst.len as usize;
+    if start > MAX_GUIDE_BYTES || MAX_GUIDE_BYTES - start < len {
+        return Err(CoreError::RenderBudgetExceeded);
+    }
+    let mut i: usize = 0;
+    while i < len {
+        dst.buf[start + i] = label.bytes[i];
+        i += 1;
+    }
+    dst.len = (start + len) as u16;
+    Ok(())
+}
+
+pub(crate) fn push_peer_list(
+    dst: &mut RenderedGuide,
+    peer_labels: &[LabelBuf; 6],
+    count: u8,
+) -> Result<(), CoreError> {
+    if count > MAX_GUIDE_PEERS_U8 {
+        return Err(CoreError::RenderBudgetExceeded);
+    }
+    if count > 0 {
+        push_label(dst, &peer_labels[0])?;
+    }
+    if count > 1 {
+        push_byte(dst, b',')?;
+        push_byte(dst, b' ')?;
+        push_label(dst, &peer_labels[1])?;
+    }
+    if count > 2 {
+        push_byte(dst, b',')?;
+        push_byte(dst, b' ')?;
+        push_label(dst, &peer_labels[2])?;
+    }
+    if count > 3 {
+        push_byte(dst, b',')?;
+        push_byte(dst, b' ')?;
+        push_label(dst, &peer_labels[3])?;
+    }
+    if count > 4 {
+        push_byte(dst, b',')?;
+        push_byte(dst, b' ')?;
+        push_label(dst, &peer_labels[4])?;
+    }
+    if count > 5 {
+        push_byte(dst, b',')?;
+        push_byte(dst, b' ')?;
+        push_label(dst, &peer_labels[5])?;
+    }
+    Ok(())
+}
+
+/// Renders the fixed canonical bounded guide block (`<= 1024` bytes, `<= 6` peers).
+pub fn render_guide_block(
+    view: &ProjectedView,
+    caller_label: &LabelBuf,
+    escalation_label: &LabelBuf,
+    peer_labels: &[LabelBuf; 6],
+) -> Result<RenderedGuide, CoreError> {
+    if view.guide_peer_count > MAX_GUIDE_PEERS_U8 {
+        return Err(CoreError::RenderBudgetExceeded);
+    }
+    if view.caller_is_guest && (view.guide_peer_count != 0 || view.peers_truncated) {
+        return Err(CoreError::RenderBudgetExceeded);
+    }
+    validate_label(caller_label)?;
+    let has_escalation = if view.caller_is_guest {
+        view.gateway != NO_SEAT
+    } else {
+        view.supervisor != NO_SEAT
+    };
+    if has_escalation {
+        validate_label(escalation_label)?;
+    }
+    if !view.caller_is_guest {
+        validate_peer_labels(peer_labels, view.guide_peer_count)?;
+    }
+
+    let mut out = RenderedGuide {
+        buf: [0u8; MAX_GUIDE_BYTES],
+        len: 0,
+        peer_count: view.guide_peer_count,
+    };
+
+    push_header(&mut out)?;
+    push_prefix12(&mut out, &PREFIX_ME)?;
+    push_label(&mut out, caller_label)?;
+    push_byte(&mut out, b'\n')?;
+
+    if has_escalation {
+        if view.caller_is_guest {
+            push_prefix12(&mut out, &PREFIX_GATEWAY)?;
+        } else {
+            push_prefix12(&mut out, &PREFIX_SUPERVISOR)?;
+        }
+        push_label(&mut out, escalation_label)?;
+        push_byte(&mut out, b'\n')?;
+    }
+
+    if !view.caller_is_guest && view.guide_peer_count > 0 {
+        push_prefix12(&mut out, &PREFIX_PEERS)?;
+        push_peer_list(&mut out, peer_labels, view.guide_peer_count)?;
+        if view.peers_truncated {
+            push_more_suffix(&mut out)?;
+        }
+        push_byte(&mut out, b'\n')?;
+    }
+
+    Ok(out)
+}
