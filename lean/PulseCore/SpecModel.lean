@@ -1053,12 +1053,14 @@ theorem supTwoRootForest_acyclic : WellFormedAcyclic 4 supTwoRootForest := by
         have hxm := ih i x hi hm
         have hpx := hat x (by omega)
         by_cases hx2 : x = 2
-        · simp [hx2] at hpx
+        · subst hx2
+          simp at hpx
           rw [hpx] at h
           simp at h
           omega
         · by_cases hx3 : x = 3
-          · simp [hx3] at hpx
+          · subst hx3
+            simp at hpx
             rw [hpx] at h
             simp at h
             omega
@@ -1102,7 +1104,8 @@ theorem supChain64_acyclic : WellFormedAcyclic 64 supChain64 := by
         have hxlt : x < 64 := by omega
         have hpx := hat x hxlt
         by_cases hx0 : x = 0
-        · simp [hx0] at hpx
+        · subst hx0
+          simp at hpx
           rw [hpx] at h
           simp at h
         · simp [hx0] at hpx
@@ -1655,7 +1658,7 @@ theorem peerListBytesAux_length (peerLabels : Array types.LabelBuf 6#usize) (lim
     have htail := ih (i + 1) (by omega) (fun k hik hkl => hlen k (by omega) hkl)
     by_cases hi0 : i = 0
     · subst hi0
-      simp only [Nat.lt_irrefl, ↓reduceIte, List.length_nil]
+      simp only [Nat.lt_irrefl, Nat.zero_add, ↓reduceIte, List.length_nil]
       simp only [Nat.zero_add, one_ne_zero, ↓reduceIte] at htail
       omega
     · have hipos : i > 0 := by omega
@@ -1684,8 +1687,14 @@ theorem bufMatches_pushPeerListAux (peerLabels : Array types.LabelBuf 6#usize) (
   | succ r ih =>
     intro i out bs hi hlen hm hfit
     have hilt : i < limit := by omega
-    conv_lhs => unfold pushPeerListSpec
-    rw [dif_pos hilt]
+    have hpstep : pushPeerListSpec out peerLabels limit i =
+        pushPeerListSpec
+          (pushLabelSpec (if i > 0 then pushByteSpec (pushByteSpec out 44#u8) 32#u8 else out)
+            (arrGet peerLabels i))
+          peerLabels limit (i + 1) := by
+      conv_lhs => unfold pushPeerListSpec
+      rw [dif_pos hilt]
+    rw [hpstep]
     have haux : peerListBytesAux peerLabels i limit =
         (if i > 0 then [44#u8, 32#u8] else []) ++ labelBytes (arrGet peerLabels i) ++
           peerListBytesAux peerLabels (i + 1) limit := by
