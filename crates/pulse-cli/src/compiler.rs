@@ -7,7 +7,9 @@ use pulse_core::{
 };
 use serde::Serialize;
 
-use crate::custody::{DirHandle, read_regular_file_anchored, validate_single_component};
+use crate::custody::{
+    DirHandle, read_regular_file_anchored, read_view_file_anchored, validate_single_component,
+};
 use crate::error::AppError;
 use crate::peercred::VerifiedPeerUid;
 use crate::schema::{
@@ -202,7 +204,7 @@ pub fn build_compiled_policy(
         let _ = label_from_str(&gw.guest)?;
         let _ = label_from_str(&gw.gateway)?;
         let _ = label_from_str(&gw.alias)?;
-        if gw.alias == gw.guest {
+        if gw.alias == gw.guest || gw.alias == gw.gateway || seat_index.contains_key(&gw.alias) {
             return Err(AppError::PolicyInvalid);
         }
         let Some(&guest_idx) = seat_index.get(&gw.guest) else {
@@ -338,10 +340,10 @@ pub fn build_compiled_policy(
                 } else {
                     match seat.class {
                         SeatClass::Operator => ("owner_admin".to_string(), false),
-                        SeatClass::Guest => ("os_uid_guest".to_string(), false),
-                        SeatClass::Lead | SeatClass::Worker | SeatClass::Gateway => {
-                            ("same_uid_cooperative".to_string(), false)
-                        }
+                        SeatClass::Guest
+                        | SeatClass::Lead
+                        | SeatClass::Worker
+                        | SeatClass::Gateway => ("same_uid_cooperative".to_string(), false),
                     }
                 };
 
@@ -494,6 +496,10 @@ fn load_revocation_ledger(store_dir: &DirHandle) -> Result<Option<RevocationLedg
     Ok(Some(ledger))
 }
 
+fn load_revocation_ledger_required(store_dir: &DirHandle) -> Result<RevocationLedger, AppError> {
+    load_revocation_ledger(store_dir)?.ok_or(AppError::InputCustody)
+}
+
 fn load_generation_meta(
     store_dir: &DirHandle,
     current: &StoreCurrent,
@@ -521,9 +527,10 @@ pub fn compile_store(
     let compiled = build_compiled_policy(&topology, &policy)?;
 
     let store_dir = DirHandle::open_or_create_owner_dir(store_path)?;
+    let _store_lock = store_dir.lock_exclusive(".store.lock")?;
     let prior_current = load_store_current(&store_dir)?;
     let mut prior_seats: BTreeSet<String> = BTreeSet::new();
-    if let Some(prior) = &prior_current {
+    let prior_ledger = if let Some(prior) = &prior_current {
         if compiled.policy_generation <= prior.active_generation {
             return Err(AppError::GenerationRollback);
         }
@@ -532,7 +539,10 @@ pub fn compile_store(
                 prior_seats.insert(s.id);
             }
         }
-    }
+        Some(load_revocation_ledger_required(&store_dir)?)
+    } else {
+        load_revocation_ledger(&store_dir)?
+    };
 
     let gens_dir = store_dir.ensure_subdir("generations", 0o700, true)?;
     let final_gen_name = format!("gen-{:08}", compiled.policy_generation);
@@ -590,7 +600,6 @@ pub fn compile_store(
         return Err(err);
     }
 
-    let prior_ledger = load_revocation_ledger(&store_dir)?;
     let (prior_epoch, prior_revoked) = prior_ledger
         .map(|l| (l.revocation_epoch, l.revoked_seats))
         .unwrap_or((0, Vec::new()));
@@ -656,31 +665,32 @@ fn serialize_seat_artifact(seat: &CompiledSeat) -> Result<Vec<u8>, AppError> {
 }
 
 /// Immediately append `seat` to `<store>/revocations.json` (incrementing
-/// `revocation_epoch`) and overwrite `<store>/principals/<seat>/view.json` with
-/// a fail-closed `directory-revoked/v1` tombstone.
+/// `revocation_epoch`), overwrite `<store>/principals/<seat>/view.json` with
+/// a fail-closed `directory-revoked/v1` tombstone, and scrub the revoked seat
+/// from all other active principals' static views under an exclusive store lock.
 pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, AppError> {
     let _ = label_from_str(seat)?;
     let store_dir = DirHandle::open_existing(store_path, true)?;
-    let Some(_current) = load_store_current(&store_dir)? else {
+    let _store_lock = store_dir.lock_exclusive(".store.lock")?;
+    let Some(current) = load_store_current(&store_dir)? else {
         return Err(AppError::InputCustody);
     };
+    let meta = load_generation_meta(&store_dir, &current)?;
+    if !meta.seats.iter().any(|s| s.id == seat) {
+        return Err(AppError::UnknownSeatRef);
+    }
 
-    let prior = load_revocation_ledger(&store_dir)?;
+    let prior = load_revocation_ledger_required(&store_dir)?;
     let mut revoked_set = BTreeSet::new();
-    let prior_epoch = if let Some(ledger) = prior {
-        for s in ledger.revoked_seats {
-            revoked_set.insert(s);
-        }
-        ledger.revocation_epoch
-    } else {
-        0
-    };
+    for s in prior.revoked_seats {
+        revoked_set.insert(s);
+    }
     revoked_set.insert(seat.to_string());
 
     let next_ledger = RevocationLedger {
         schema: SCHEMA_REVOCATIONS.to_string(),
-        revocation_epoch: prior_epoch.saturating_add(1),
-        revoked_seats: revoked_set.into_iter().collect(),
+        revocation_epoch: prior.revocation_epoch.saturating_add(1),
+        revoked_seats: revoked_set.iter().cloned().collect(),
     };
     let ledger_bytes =
         serde_json::to_vec_pretty(&next_ledger).map_err(|_| AppError::AtomicPublishFailed)?;
@@ -696,6 +706,28 @@ pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, Ap
         serde_json::to_vec_pretty(&tombstone).map_err(|_| AppError::AtomicPublishFailed)?;
     seat_dir.write_file_atomic("view.json", &tomb_bytes, 0o640)?;
 
+    let gens_dir = store_dir.open_subdir("generations", true)?;
+    let active_dir = gens_dir.open_subdir(&current.generation_dir, true)?;
+    let seats_dir = active_dir.open_subdir("seats", true)?;
+    for rec in &meta.seats {
+        if rec.revoked || revoked_set.contains(&rec.id) {
+            continue;
+        }
+        let file_name = format!("{}.json", rec.id);
+        let raw = seats_dir.read_file_bounded(&file_name, MAX_POLICY_FILE_BYTES, true)?;
+        let base_view = parse_and_verify_view_bytes(&raw)?;
+        let filtered = filter_live_revocations_into_view(
+            base_view,
+            &revoked_set,
+            rec.gateway_target.as_deref(),
+        )?;
+        let updated_bytes =
+            serde_json::to_vec_pretty(&filtered).map_err(|_| AppError::AtomicPublishFailed)?;
+        let peer_dir = principals_dir.ensure_subdir(&rec.id, 0o700, false)?;
+        peer_dir.write_file_atomic("view.json", &updated_bytes, 0o640)?;
+    }
+    principals_dir.sync_dir()?;
+
     Ok(next_ledger)
 }
 
@@ -704,11 +736,23 @@ pub fn verify_directory_view(view: &DirectoryView) -> Result<(), AppError> {
         return Err(AppError::ViewInvalid);
     }
     let caller_label = label_from_str(&view.caller.seat)?;
-    let valid_boundary = matches!(
-        view.caller.trust_boundary.as_str(),
-        "owner_admin" | "same_uid_cooperative" | "os_uid_isolated" | "os_uid_guest"
-    );
-    if !valid_boundary {
+    let valid_caller_tuple = match view.caller.class {
+        SeatClass::Operator => {
+            view.caller.trust_boundary == "owner_admin" && !view.caller.adversarial_isolation
+        }
+        SeatClass::Lead | SeatClass::Worker | SeatClass::Gateway => {
+            (view.caller.trust_boundary == "same_uid_cooperative"
+                && !view.caller.adversarial_isolation)
+                || (view.caller.trust_boundary == "os_uid_isolated"
+                    && view.caller.adversarial_isolation)
+        }
+        SeatClass::Guest => {
+            (view.caller.trust_boundary == "os_uid_guest" && view.caller.adversarial_isolation)
+                || (view.caller.trust_boundary == "same_uid_cooperative"
+                    && !view.caller.adversarial_isolation)
+        }
+    };
+    if !valid_caller_tuple {
         return Err(AppError::ViewInvalid);
     }
 
@@ -848,7 +892,7 @@ pub fn parse_and_verify_view_bytes(bytes: &[u8]) -> Result<DirectoryView, AppErr
 /// on `directory-revoked/v1`, validate all labels via `pulse_core::render::validate_label`,
 /// and re-render `guide_block` via `pulse_core::render::render_guide_block` to reject tampering.
 pub fn load_and_verify_view(view_path: &Path) -> Result<DirectoryView, AppError> {
-    let bytes = read_regular_file_anchored(view_path, MAX_POLICY_FILE_BYTES, false)?;
+    let bytes = read_view_file_anchored(view_path, MAX_POLICY_FILE_BYTES)?;
     parse_and_verify_view_bytes(&bytes)
 }
 
@@ -933,7 +977,7 @@ pub fn load_seat_from_store(
     let Some(current) = load_store_current(&store_dir)? else {
         return Err(AppError::InputCustody);
     };
-    let ledger = load_revocation_ledger(&store_dir)?;
+    let ledger = load_revocation_ledger_required(&store_dir)?;
     let meta = load_generation_meta(&store_dir, &current)?;
 
     let matches: Vec<&PrincipalBinding> = meta
@@ -950,10 +994,8 @@ pub fn load_seat_from_store(
     let binding = matches[0];
 
     let mut revoked_set = BTreeSet::new();
-    if let Some(l) = &ledger {
-        for s in &l.revoked_seats {
-            revoked_set.insert(s.clone());
-        }
+    for s in &ledger.revoked_seats {
+        revoked_set.insert(s.clone());
     }
     let seat_rec = meta
         .seats
@@ -970,6 +1012,9 @@ pub fn load_seat_from_store(
     let file_name = format!("{}.json", binding.seat);
     let bytes = seats_dir.read_file_bounded(&file_name, MAX_POLICY_FILE_BYTES, true)?;
     let view = parse_and_verify_view_bytes(&bytes)?;
+    if view.caller.seat != binding.seat {
+        return Err(AppError::PrincipalMismatch);
+    }
     filter_live_revocations_into_view(view, &revoked_set, seat_rec.gateway_target.as_deref())
 }
 
@@ -1103,7 +1148,7 @@ pub fn authorize_delivery_for_peer(
             DeliveryRefusalCode::PolicyUnavailable,
         );
     };
-    let Ok(ledger_opt) = load_revocation_ledger(&store_dir) else {
+    let Ok(ledger) = load_revocation_ledger_required(&store_dir) else {
         return deny_delivery(
             None,
             target,
@@ -1113,7 +1158,7 @@ pub fn authorize_delivery_for_peer(
             DeliveryRefusalCode::PolicyUnavailable,
         );
     };
-    let rev_epoch = ledger_opt.as_ref().map_or(0, |l| l.revocation_epoch);
+    let rev_epoch = ledger.revocation_epoch;
     let Ok(meta) = load_generation_meta(&store_dir, &current) else {
         return deny_delivery(
             None,
@@ -1136,12 +1181,10 @@ pub fn authorize_delivery_for_peer(
     };
 
     let mut revoked_set = BTreeSet::new();
-    if let Some(ledger) = &ledger_opt {
-        for seat in &ledger.revoked_seats {
-            revoked_set.insert(seat.clone());
-            if let Some(&idx) = seat_index.get(seat) {
-                graph.revoked_mask |= bit_of(idx);
-            }
+    for seat in &ledger.revoked_seats {
+        revoked_set.insert(seat.clone());
+        if let Some(&idx) = seat_index.get(seat) {
+            graph.revoked_mask |= bit_of(idx);
         }
     }
 

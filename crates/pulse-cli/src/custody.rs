@@ -62,7 +62,25 @@ fn fstatat_nofollow(dirfd: RawFd, name: &CStr) -> Result<libc::stat, AppError> {
 }
 
 #[allow(unsafe_code)]
-fn open_root_anchor(is_absolute: bool) -> Result<OwnedFd, AppError> {
+fn verify_ancestors_to_root(start_fd: RawFd) -> Result<(), AppError> {
+    let mut cur_st = fstat_fd(start_fd)?;
+    let mut owned_cur: Option<OwnedFd> = None;
+    for _ in 0..256 {
+        let fd = owned_cur.as_ref().map_or(start_fd, AsRawFd::as_raw_fd);
+        let parent = openat_dir_nofollow(fd, c"..")?;
+        let parent_st = fstat_fd(parent.as_raw_fd())?;
+        check_dir_stat(&parent_st, true, false, false)?;
+        if parent_st.st_dev == cur_st.st_dev && parent_st.st_ino == cur_st.st_ino {
+            return Ok(());
+        }
+        cur_st = parent_st;
+        owned_cur = Some(parent);
+    }
+    Err(AppError::InputCustody)
+}
+
+#[allow(unsafe_code)]
+fn open_root_anchor(is_absolute: bool, is_strict_ancestor: bool) -> Result<OwnedFd, AppError> {
     let anchor = if is_absolute { c"/" } else { c"." };
     let fd = unsafe {
         libc::open(
@@ -75,7 +93,10 @@ fn open_root_anchor(is_absolute: bool) -> Result<OwnedFd, AppError> {
     }
     let owned = unsafe { OwnedFd::from_raw_fd(fd) };
     let st = fstat_fd(owned.as_raw_fd())?;
-    check_dir_stat(&st, true, false)?;
+    check_dir_stat(&st, is_strict_ancestor, false, false)?;
+    if !is_absolute {
+        verify_ancestors_to_root(owned.as_raw_fd())?;
+    }
     Ok(owned)
 }
 
@@ -100,7 +121,7 @@ fn openat_reg_nofollow(parent_fd: RawFd, name: &CStr) -> Result<OwnedFd, AppErro
         libc::openat(
             parent_fd,
             name.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
         )
     };
     if fd < 0 {
@@ -186,6 +207,7 @@ fn check_dir_stat(
     st: &libc::stat,
     is_strict_ancestor: bool,
     require_owner_only: bool,
+    forbid_world_access: bool,
 ) -> Result<(), AppError> {
     let mode = st.st_mode;
     if (mode & libc::S_IFMT) != libc::S_IFDIR {
@@ -196,18 +218,31 @@ fn check_dir_stat(
     if group_or_world_writable && !(is_strict_ancestor && root_sticky) {
         return Err(AppError::InputCustody);
     }
+    if forbid_world_access && (mode & 0o007) != 0 {
+        return Err(AppError::InputCustody);
+    }
     if require_owner_only && (st.st_uid != current_euid() || (mode & 0o077) != 0) {
         return Err(AppError::InputCustody);
     }
     Ok(())
 }
 
-fn check_reg_stat(st: &libc::stat, require_owner_only: bool) -> Result<(), AppError> {
+fn check_reg_stat(
+    st: &libc::stat,
+    require_owner_only: bool,
+    forbid_world_access: bool,
+) -> Result<(), AppError> {
     let mode = st.st_mode;
     if (mode & libc::S_IFMT) != libc::S_IFREG {
         return Err(AppError::InputCustody);
     }
+    if st.st_nlink != 1 {
+        return Err(AppError::InputCustody);
+    }
     if (mode & 0o022) != 0 {
+        return Err(AppError::InputCustody);
+    }
+    if forbid_world_access && (mode & 0o007) != 0 {
         return Err(AppError::InputCustody);
     }
     if require_owner_only && (st.st_uid != current_euid() || (mode & 0o077) != 0) {
@@ -268,10 +303,10 @@ pub struct DirHandle {
 impl DirHandle {
     pub fn open_existing(path: &Path, require_owner_only: bool) -> Result<Self, AppError> {
         let (is_absolute, parts) = parse_path_components(path)?;
-        let mut cur = open_root_anchor(is_absolute)?;
+        let mut cur = open_root_anchor(is_absolute, !parts.is_empty())?;
         if parts.is_empty() {
             let st = fstat_fd(cur.as_raw_fd())?;
-            check_dir_stat(&st, false, require_owner_only)?;
+            check_dir_stat(&st, false, require_owner_only, false)?;
             return Ok(Self { fd: cur });
         }
         let last_idx = parts.len() - 1;
@@ -280,7 +315,7 @@ impl DirHandle {
             let st = fstat_fd(next.as_raw_fd())?;
             let is_strict_ancestor = idx < last_idx;
             let owner_only = !is_strict_ancestor && require_owner_only;
-            check_dir_stat(&st, is_strict_ancestor, owner_only)?;
+            check_dir_stat(&st, is_strict_ancestor, owner_only, false)?;
             cur = next;
         }
         Ok(Self { fd: cur })
@@ -291,7 +326,7 @@ impl DirHandle {
         if parts.is_empty() {
             return Err(AppError::InputCustody);
         }
-        let mut cur = open_root_anchor(is_absolute)?;
+        let mut cur = open_root_anchor(is_absolute, true)?;
         let last_idx = parts.len() - 1;
         for (idx, comp) in parts.iter().enumerate() {
             if idx == last_idx {
@@ -299,12 +334,12 @@ impl DirHandle {
                     .map_err(|_| AppError::InputCustody)?;
                 let next = openat_dir_nofollow(cur.as_raw_fd(), comp)?;
                 let st = fstat_fd(next.as_raw_fd())?;
-                check_dir_stat(&st, false, true)?;
+                check_dir_stat(&st, false, true, true)?;
                 return Ok(Self { fd: next });
             }
             let next = openat_dir_nofollow(cur.as_raw_fd(), comp)?;
             let st = fstat_fd(next.as_raw_fd())?;
-            check_dir_stat(&st, true, false)?;
+            check_dir_stat(&st, true, false, false)?;
             cur = next;
         }
         Err(AppError::InputCustody)
@@ -314,7 +349,7 @@ impl DirHandle {
         let comp = validate_single_component(name)?;
         let next = openat_dir_nofollow(self.fd.as_raw_fd(), &comp)?;
         let st = fstat_fd(next.as_raw_fd())?;
-        check_dir_stat(&st, false, require_owner_only)?;
+        check_dir_stat(&st, false, require_owner_only, !require_owner_only)?;
         Ok(Self { fd: next })
     }
 
@@ -328,7 +363,7 @@ impl DirHandle {
         mkdirat_checked(self.fd.as_raw_fd(), &comp, mode, true)?;
         let next = openat_dir_nofollow(self.fd.as_raw_fd(), &comp)?;
         let st = fstat_fd(next.as_raw_fd())?;
-        check_dir_stat(&st, false, require_owner_only)?;
+        check_dir_stat(&st, false, require_owner_only, true)?;
         Ok(Self { fd: next })
     }
 
@@ -337,8 +372,32 @@ impl DirHandle {
         mkdirat_checked(self.fd.as_raw_fd(), &comp, mode, false)?;
         let next = openat_dir_nofollow(self.fd.as_raw_fd(), &comp)?;
         let st = fstat_fd(next.as_raw_fd())?;
-        check_dir_stat(&st, false, true)?;
+        check_dir_stat(&st, false, true, true)?;
         Ok(Self { fd: next })
+    }
+
+    #[allow(unsafe_code)]
+    pub fn lock_exclusive(&self, lock_name: &str) -> Result<OwnedFd, AppError> {
+        let comp = validate_single_component(lock_name)?;
+        let flags = libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = unsafe {
+            libc::openat(
+                self.fd.as_raw_fd(),
+                comp.as_ptr(),
+                flags,
+                mode_to_openat_arg(0o600),
+            )
+        };
+        if fd < 0 {
+            return Err(AppError::InputCustody);
+        }
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        let st = fstat_fd(owned.as_raw_fd())?;
+        check_reg_stat(&st, true, true)?;
+        if unsafe { libc::flock(owned.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(AppError::AtomicPublishFailed);
+        }
+        Ok(owned)
     }
 
     pub fn exists_entry(&self, name: &str) -> Result<bool, AppError> {
@@ -355,7 +414,7 @@ impl DirHandle {
         let comp = validate_single_component(name)?;
         let owned = openat_reg_nofollow(self.fd.as_raw_fd(), &comp)?;
         let st = fstat_fd(owned.as_raw_fd())?;
-        check_reg_stat(&st, require_owner_only)?;
+        check_reg_stat(&st, require_owner_only, true)?;
         if let Ok(sz) = usize::try_from(st.st_size)
             && sz > max_bytes
         {
@@ -474,33 +533,55 @@ fn clear_dir_contents(dirfd: RawFd) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Read a regular file using continuous descriptor-anchored `openat(..., O_NOFOLLOW)`,
-/// `fstat` mode/owner verification, and bounded `.take(max_bytes + 1)` reads.
+/// Read a regular file using continuous descriptor-anchored `openat(..., O_NOFOLLOW | O_NONBLOCK)`,
+/// `fstat` mode/owner/link-count verification, and bounded `.take(max_bytes + 1)` reads.
 pub fn read_regular_file_anchored(
     path: &Path,
     max_bytes: usize,
     require_owner_only: bool,
 ) -> Result<Vec<u8>, AppError> {
+    read_regular_file_anchored_inner(path, max_bytes, require_owner_only, false)
+}
+
+/// Read a per-principal `directory-view/v1` file using continuous descriptor-anchored
+/// traversal, rejecting symlinks, hardlinks, FIFOs, world-accessible files (`0644`),
+/// and world-accessible immediate parent directories (`0755`).
+pub fn read_view_file_anchored(path: &Path, max_bytes: usize) -> Result<Vec<u8>, AppError> {
+    read_regular_file_anchored_inner(path, max_bytes, false, true)
+}
+
+fn read_regular_file_anchored_inner(
+    path: &Path,
+    max_bytes: usize,
+    require_owner_only: bool,
+    forbid_world_access: bool,
+) -> Result<Vec<u8>, AppError> {
     let (is_absolute, mut parts) = parse_path_components(path)?;
     let Some(file_name) = parts.pop() else {
         return Err(AppError::InputCustody);
     };
-    let mut cur = open_root_anchor(is_absolute)?;
+    let mut cur = open_root_anchor(is_absolute, !parts.is_empty())?;
     if parts.is_empty() {
         let st = fstat_fd(cur.as_raw_fd())?;
-        check_dir_stat(&st, false, false)?;
+        check_dir_stat(&st, false, false, forbid_world_access)?;
     } else {
         let last_idx = parts.len() - 1;
         for (idx, comp) in parts.iter().enumerate() {
             let next = openat_dir_nofollow(cur.as_raw_fd(), comp)?;
             let st = fstat_fd(next.as_raw_fd())?;
-            check_dir_stat(&st, idx < last_idx, false)?;
+            let is_strict_ancestor = idx < last_idx;
+            check_dir_stat(
+                &st,
+                is_strict_ancestor,
+                false,
+                !is_strict_ancestor && forbid_world_access,
+            )?;
             cur = next;
         }
     }
     let owned = openat_reg_nofollow(cur.as_raw_fd(), &file_name)?;
     let st = fstat_fd(owned.as_raw_fd())?;
-    check_reg_stat(&st, require_owner_only)?;
+    check_reg_stat(&st, require_owner_only, forbid_world_access)?;
     if let Ok(sz) = usize::try_from(st.st_size)
         && sz > max_bytes
     {
@@ -528,16 +609,16 @@ pub fn verify_socket_path_custody(path: &Path) -> Result<(), AppError> {
     let Some(sock_name) = parts.pop() else {
         return Err(AppError::InputCustody);
     };
-    let mut cur = open_root_anchor(is_absolute)?;
+    let mut cur = open_root_anchor(is_absolute, !parts.is_empty())?;
     if parts.is_empty() {
         let st = fstat_fd(cur.as_raw_fd())?;
-        check_dir_stat(&st, false, false)?;
+        check_dir_stat(&st, false, false, false)?;
     } else {
         let last_idx = parts.len() - 1;
         for (idx, comp) in parts.iter().enumerate() {
             let next = openat_dir_nofollow(cur.as_raw_fd(), comp)?;
             let st = fstat_fd(next.as_raw_fd())?;
-            check_dir_stat(&st, idx < last_idx, false)?;
+            check_dir_stat(&st, idx < last_idx, false, false)?;
             cur = next;
         }
     }

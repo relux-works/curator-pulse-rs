@@ -493,3 +493,238 @@ fn cp_auth_004_symlink_traversal_and_revocation_fail_closed()
 
     Ok(())
 }
+
+#[test]
+fn appsec_pentest_remediation_regressions() -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = ScratchDir::new("appsec-reg")?;
+    let my_uid = VerifiedPeerUid::from_current_process()?.as_raw();
+    let (topo, policy) = build_fixture(my_uid, ExecutionClass::IsolatedWorker);
+    let topo_path = scratch.path().join("topo.json");
+    let pol_path = scratch.path().join("pol.toml");
+    let store_path = scratch.path().join("store");
+    write_mode(&topo_path, &serde_json::to_vec(&topo)?, 0o600)?;
+    write_mode(&pol_path, toml::to_string(&policy)?.as_bytes(), 0o600)?;
+    compile_store(&topo_path, &pol_path, &store_path)?;
+
+    let alpha_view = store_path.join("principals/seat-alpha/view.json");
+    let root_view = store_path.join("principals/seat-root/view.json");
+
+    // 1. FIFO fails closed immediately via O_NONBLOCK without hanging
+    let fifo_path = scratch.path().join("view.fifo");
+    let mkfifo_status = Command::new("mkfifo")
+        .args(["-m", "0600"])
+        .arg(&fifo_path)
+        .status()?;
+    assert!(mkfifo_status.success());
+    assert_eq!(
+        load_and_verify_view(&fifo_path).err(),
+        Some(AppError::InputCustody)
+    );
+
+    // 2. Hardlink (st_nlink > 1) refused
+    let copy_view = scratch.path().join("copy-view.json");
+    write_mode(&copy_view, &fs::read(&alpha_view)?, 0o600)?;
+    let hardlink_view = scratch.path().join("hl-view.json");
+    fs::hard_link(&copy_view, &hardlink_view)?;
+    assert_eq!(
+        load_and_verify_view(&hardlink_view).err(),
+        Some(AppError::InputCustody)
+    );
+    fs::remove_file(&hardlink_view)?;
+    assert!(load_and_verify_view(&copy_view).is_ok());
+
+    // 3. World-readable view (0o644) and world-traversable parent dir (0o755) refused
+    fs::set_permissions(&copy_view, fs::Permissions::from_mode(0o644))?;
+    assert_eq!(
+        load_and_verify_view(&copy_view).err(),
+        Some(AppError::InputCustody)
+    );
+    fs::set_permissions(&copy_view, fs::Permissions::from_mode(0o640))?;
+    assert!(load_and_verify_view(&copy_view).is_ok());
+
+    let world_dir = scratch.path().join("world-parent");
+    fs::create_dir(&world_dir)?;
+    fs::set_permissions(&world_dir, fs::Permissions::from_mode(0o755))?;
+    let view_in_world_dir = world_dir.join("view.json");
+    write_mode(&view_in_world_dir, &fs::read(&alpha_view)?, 0o600)?;
+    assert_eq!(
+        load_and_verify_view(&view_in_world_dir).err(),
+        Some(AppError::InputCustody)
+    );
+
+    // 4. Relative path under a world-writable ancestor (0o777/child-0o700) refused
+    let anc777 = scratch.path().join("anc777");
+    fs::create_dir(&anc777)?;
+    fs::set_permissions(&anc777, fs::Permissions::from_mode(0o777))?;
+    let child700 = anc777.join("child700");
+    fs::create_dir(&child700)?;
+    fs::set_permissions(&child700, fs::Permissions::from_mode(0o700))?;
+    write_mode(&child700.join("view.json"), &fs::read(&alpha_view)?, 0o600)?;
+    let out_rel = Command::new(bin_path())
+        .current_dir(&child700)
+        .args(["whoami", "--view", "view.json"])
+        .output()?;
+    assert_eq!(out_rel.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&out_rel.stderr),
+        "ERR input_custody\n"
+    );
+    fs::set_permissions(&anc777, fs::Permissions::from_mode(0o700))?;
+
+    // 5. attach-provider binds view.caller.seat == req.seat, validates req.seat,
+    // rejects view+store together, and validates params.view during op=check
+    let run_attach = |req: &AttachmentRequest| -> Result<AttachmentResponse, Box<dyn std::error::Error>> {
+        let mut child = Command::new(bin_path())
+            .arg("attach-provider")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(&serde_json::to_vec(req)?)?;
+        }
+        let out = child.wait_with_output()?;
+        assert!(out.status.success());
+        Ok(serde_json::from_slice(&out.stdout)?)
+    };
+
+    let mut mismatch_params = BTreeMap::new();
+    mismatch_params.insert("view".to_string(), root_view.to_string_lossy().into_owned());
+    let mismatch_resp = run_attach(&AttachmentRequest {
+        protocol: PROTOCOL_ATTACHMENT_PROVIDER.to_string(),
+        op: "prepare".to_string(),
+        slot: SLOT_DIRECTORY.to_string(),
+        seat: "seat-alpha".to_string(),
+        profile: "default".to_string(),
+        workspace: "/".to_string(),
+        session_dir: "/".to_string(),
+        params: mismatch_params,
+    })?;
+    assert_eq!(mismatch_resp.status, AttachmentStatus::Unavailable);
+    assert_eq!(
+        mismatch_resp.error.as_ref().map(|d| d.code.as_str()),
+        Some("principal_mismatch")
+    );
+
+    let mut bad_seat_params = BTreeMap::new();
+    bad_seat_params.insert("view".to_string(), alpha_view.to_string_lossy().into_owned());
+    let bad_seat_resp = run_attach(&AttachmentRequest {
+        protocol: PROTOCOL_ATTACHMENT_PROVIDER.to_string(),
+        op: "prepare".to_string(),
+        slot: SLOT_DIRECTORY.to_string(),
+        seat: "../evil\x1b[31m".to_string(),
+        profile: "default".to_string(),
+        workspace: "/".to_string(),
+        session_dir: "/".to_string(),
+        params: bad_seat_params.clone(),
+    })?;
+    assert_eq!(bad_seat_resp.status, AttachmentStatus::Unavailable);
+    assert_eq!(
+        bad_seat_resp.error.as_ref().map(|d| d.code.as_str()),
+        Some("invalid_request")
+    );
+
+    let mut both_params = bad_seat_params;
+    both_params.insert("store".to_string(), store_path.to_string_lossy().into_owned());
+    let both_resp = run_attach(&AttachmentRequest {
+        protocol: PROTOCOL_ATTACHMENT_PROVIDER.to_string(),
+        op: "prepare".to_string(),
+        slot: SLOT_DIRECTORY.to_string(),
+        seat: "seat-alpha".to_string(),
+        profile: "default".to_string(),
+        workspace: "/".to_string(),
+        session_dir: "/".to_string(),
+        params: both_params,
+    })?;
+    assert_eq!(both_resp.status, AttachmentStatus::Unavailable);
+    assert_eq!(
+        both_resp.error.as_ref().map(|d| d.code.as_str()),
+        Some("invalid_request")
+    );
+
+    let sym_view = scratch.path().join("check-sym.json");
+    symlink(&alpha_view, &sym_view)?;
+    let mut check_sym_params = BTreeMap::new();
+    check_sym_params.insert("view".to_string(), sym_view.to_string_lossy().into_owned());
+    let check_sym_resp = run_attach(&AttachmentRequest {
+        protocol: PROTOCOL_ATTACHMENT_PROVIDER.to_string(),
+        op: "check".to_string(),
+        slot: SLOT_DIRECTORY.to_string(),
+        seat: "check".to_string(),
+        profile: "default".to_string(),
+        workspace: "/".to_string(),
+        session_dir: "/".to_string(),
+        params: check_sym_params,
+    })?;
+    assert_eq!(check_sym_resp.status, AttachmentStatus::Unavailable);
+    assert_eq!(
+        check_sym_resp.error.as_ref().map(|d| d.code.as_str()),
+        Some("custody_failed")
+    );
+
+    // 6. Tampered (class, trust_boundary, adversarial_isolation) tuple rejected
+    let mut bad_tuple_val: serde_json::Value = serde_json::from_slice(&fs::read(&alpha_view)?)?;
+    bad_tuple_val["caller"]["trust_boundary"] = serde_json::json!("same_uid_cooperative");
+    bad_tuple_val["caller"]["adversarial_isolation"] = serde_json::json!(true);
+    let bad_tuple_path = scratch.path().join("bad-tuple.json");
+    write_mode(&bad_tuple_path, &serde_json::to_vec(&bad_tuple_val)?, 0o600)?;
+    assert_eq!(
+        load_and_verify_view(&bad_tuple_path).err(),
+        Some(AppError::ViewInvalid)
+    );
+
+    // 7. Gateway alias colliding with any real seat ID rejected
+    let mut bad_alias_policy = policy.clone();
+    bad_alias_policy.gateways = vec![GatewayBinding {
+        guest: "seat-guest".to_string(),
+        gateway: "seat-gw".to_string(),
+        alias: "seat-gw".to_string(),
+    }];
+    assert_eq!(
+        build_compiled_policy(&topo, &bad_alias_policy).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // 8. revoke_seat rejects unknown seats (no orphan dirs) and scrubs peer static views
+    assert_eq!(
+        revoke_seat(&store_path, "seat-ghost-typo").err(),
+        Some(AppError::UnknownSeatRef)
+    );
+    assert!(!store_path.join("principals/seat-ghost-typo").exists());
+
+    // 9. load_seat_from_store detects seat file swap -> PrincipalMismatch
+    let peer = VerifiedPeerUid::from_current_process()?;
+    let gen_alpha = store_path.join("generations/gen-00000001/seats/seat-alpha.json");
+    let gen_root = store_path.join("generations/gen-00000001/seats/seat-root.json");
+    let saved_alpha = fs::read(&gen_alpha)?;
+    write_mode(&gen_alpha, &fs::read(&gen_root)?, 0o600)?;
+    assert_eq!(
+        load_seat_from_store(&store_path, peer).err(),
+        Some(AppError::PrincipalMismatch)
+    );
+    write_mode(&gen_alpha, &saved_alpha, 0o600)?;
+    assert!(load_seat_from_store(&store_path, peer).is_ok());
+
+    // 10. Deleting revocations.json from an active store fails closed
+    let rev_path = store_path.join("revocations.json");
+    let saved_rev = fs::read(&rev_path)?;
+    fs::remove_file(&rev_path)?;
+    assert_eq!(
+        load_seat_from_store(&store_path, peer).err(),
+        Some(AppError::InputCustody)
+    );
+    let dec = authorize_delivery_for_peer(&store_path, peer, "seat-root", "req-missing-rev");
+    assert!(!dec.permitted);
+    assert_eq!(
+        dec.refusal_code,
+        Some(DeliveryRefusalCode::PolicyUnavailable)
+    );
+    write_mode(&rev_path, &saved_rev, 0o600)?;
+
+    // 11. Revoking seat-gw scrubs guest view immediately even for static --view reads
+    revoke_seat(&store_path, "seat-gw")?;
+    let guest_view_after = load_and_verify_view(&store_path.join("principals/seat-guest/view.json"))?;
+    assert!(guest_view_after.gateway.is_none());
+
+    Ok(())
+}

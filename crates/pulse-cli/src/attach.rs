@@ -58,56 +58,50 @@ pub fn handle_attachment_request(req: &AttachmentRequest) -> AttachmentResponse 
         );
     }
 
+    if req.params.contains_key("view") && req.params.contains_key("store") {
+        return unavailable_response(
+            "invalid_request",
+            "params.view and params.store are mutually exclusive",
+            Some("pass only one of params.view or params.store"),
+        );
+    }
+
     match req.op.as_str() {
         "check" => {
-            if req.seat == "check" {
-                return ok_response();
-            }
-            if label_from_str(&req.seat).is_err() {
-                return unavailable_response(
-                    "invalid_request",
-                    "attachment check seat label is invalid",
-                    None,
-                );
-            }
+            let expected_seat = if req.seat == "check" {
+                None
+            } else {
+                if label_from_str(&req.seat).is_err() {
+                    return unavailable_response(
+                        "invalid_request",
+                        "attachment check seat label is invalid",
+                        None,
+                    );
+                }
+                Some(req.seat.as_str())
+            };
             if let Some(view_path) = req.params.get("view") {
-                return check_view_path(Path::new(view_path));
+                return check_view_path(Path::new(view_path), expected_seat);
+            }
+            if let Some(store_path) = req.params.get("store") {
+                return check_store_path(Path::new(store_path), expected_seat);
             }
             ok_response()
         }
         "prepare" => {
+            if label_from_str(&req.seat).is_err() {
+                return unavailable_response(
+                    "invalid_request",
+                    "attachment prepare seat label is invalid",
+                    None,
+                );
+            }
+            let expected_seat = Some(req.seat.as_str());
             if let Some(view_path) = req.params.get("view") {
-                return check_view_path(Path::new(view_path));
+                return check_view_path(Path::new(view_path), expected_seat);
             }
             if let Some(store_path) = req.params.get("store") {
-                let peer = match VerifiedPeerUid::from_current_process() {
-                    Ok(uid) => uid,
-                    Err(_) => {
-                        return unavailable_response(
-                            "custody_failed",
-                            "failed to verify kernel process principal",
-                            None,
-                        );
-                    }
-                };
-                return match load_seat_from_store(Path::new(store_path), peer) {
-                    Ok(_view) => ok_response(),
-                    Err(AppError::Revoked) => unavailable_response(
-                        "view_revoked",
-                        "directory projection is revoked for this principal",
-                        None,
-                    ),
-                    Err(AppError::InputCustody | AppError::InputTooLarge) => unavailable_response(
-                        "custody_failed",
-                        "directory store failed custody verification",
-                        None,
-                    ),
-                    Err(_) => unavailable_response(
-                        "view_missing",
-                        "directory projection is unavailable for this principal",
-                        None,
-                    ),
-                };
+                return check_store_path(Path::new(store_path), expected_seat);
             }
             unavailable_response(
                 "view_missing",
@@ -123,9 +117,67 @@ pub fn handle_attachment_request(req: &AttachmentRequest) -> AttachmentResponse 
     }
 }
 
-fn check_view_path(path: &Path) -> AttachmentResponse {
+fn check_store_path(path: &Path, expected_seat: Option<&str>) -> AttachmentResponse {
+    let peer = match VerifiedPeerUid::from_current_process() {
+        Ok(uid) => uid,
+        Err(_) => {
+            return unavailable_response(
+                "custody_failed",
+                "failed to verify kernel process principal",
+                None,
+            );
+        }
+    };
+    match load_seat_from_store(path, peer) {
+        Ok(view) => {
+            if let Some(seat) = expected_seat
+                && view.caller.seat != seat
+            {
+                return unavailable_response(
+                    "principal_mismatch",
+                    "directory projection seat does not match requested seat",
+                    None,
+                );
+            }
+            ok_response()
+        }
+        Err(AppError::Revoked) => unavailable_response(
+            "view_revoked",
+            "directory projection is revoked for this principal",
+            None,
+        ),
+        Err(AppError::PrincipalMismatch) => unavailable_response(
+            "principal_mismatch",
+            "directory projection seat does not match bound principal",
+            None,
+        ),
+        Err(AppError::InputCustody | AppError::InputTooLarge) => unavailable_response(
+            "custody_failed",
+            "directory store failed custody verification",
+            None,
+        ),
+        Err(_) => unavailable_response(
+            "view_missing",
+            "directory projection is unavailable for this principal",
+            None,
+        ),
+    }
+}
+
+fn check_view_path(path: &Path, expected_seat: Option<&str>) -> AttachmentResponse {
     match load_and_verify_view(path) {
-        Ok(_view) => ok_response(),
+        Ok(view) => {
+            if let Some(seat) = expected_seat
+                && view.caller.seat != seat
+            {
+                return unavailable_response(
+                    "principal_mismatch",
+                    "directory projection seat does not match requested seat",
+                    None,
+                );
+            }
+            ok_response()
+        }
         Err(AppError::Revoked) => unavailable_response(
             "view_revoked",
             "directory projection has been revoked",
