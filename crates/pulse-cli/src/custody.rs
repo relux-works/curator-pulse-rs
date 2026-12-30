@@ -1,0 +1,552 @@
+use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::error::AppError;
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "macos")]
+#[inline]
+fn mode_to_openat_arg(mode: libc::mode_t) -> libc::c_uint {
+    libc::c_uint::from(mode)
+}
+
+#[cfg(not(target_os = "macos"))]
+#[inline]
+fn mode_to_openat_arg(mode: libc::mode_t) -> libc::c_uint {
+    mode
+}
+
+#[allow(unsafe_code)]
+fn current_euid() -> u32 {
+    unsafe { libc::geteuid() }
+}
+
+#[allow(unsafe_code)]
+fn fstat_fd(fd: RawFd) -> Result<libc::stat, AppError> {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::fstat(fd, &raw mut st) };
+    if rc != 0 {
+        return Err(AppError::InputCustody);
+    }
+    Ok(st)
+}
+
+#[allow(unsafe_code)]
+fn fstatat_nofollow_opt(dirfd: RawFd, name: &CStr) -> Result<Option<libc::stat>, AppError> {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::fstatat(
+            dirfd,
+            name.as_ptr(),
+            &raw mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if rc == 0 {
+        return Ok(Some(st));
+    }
+    if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+        return Ok(None);
+    }
+    Err(AppError::InputCustody)
+}
+
+fn fstatat_nofollow(dirfd: RawFd, name: &CStr) -> Result<libc::stat, AppError> {
+    fstatat_nofollow_opt(dirfd, name)?.ok_or(AppError::InputCustody)
+}
+
+#[allow(unsafe_code)]
+fn open_root_anchor(is_absolute: bool) -> Result<OwnedFd, AppError> {
+    let anchor = if is_absolute { c"/" } else { c"." };
+    let fd = unsafe {
+        libc::open(
+            anchor.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(AppError::InputCustody);
+    }
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    let st = fstat_fd(owned.as_raw_fd())?;
+    check_dir_stat(&st, true, false)?;
+    Ok(owned)
+}
+
+#[allow(unsafe_code)]
+fn openat_dir_nofollow(parent_fd: RawFd, comp: &CStr) -> Result<OwnedFd, AppError> {
+    let fd = unsafe {
+        libc::openat(
+            parent_fd,
+            comp.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(AppError::InputCustody);
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+#[allow(unsafe_code)]
+fn openat_reg_nofollow(parent_fd: RawFd, name: &CStr) -> Result<OwnedFd, AppError> {
+    let fd = unsafe {
+        libc::openat(
+            parent_fd,
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(AppError::InputCustody);
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+#[allow(unsafe_code)]
+fn openat_create_exclusive(
+    parent_fd: RawFd,
+    name: &CStr,
+    mode: libc::mode_t,
+) -> Result<OwnedFd, AppError> {
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let fd = unsafe {
+        libc::openat(
+            parent_fd,
+            name.as_ptr(),
+            flags,
+            mode_to_openat_arg(mode),
+        )
+    };
+    if fd < 0 {
+        return Err(AppError::AtomicPublishFailed);
+    }
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    if unsafe { libc::fchmod(owned.as_raw_fd(), mode) } != 0 {
+        return Err(AppError::AtomicPublishFailed);
+    }
+    Ok(owned)
+}
+
+#[allow(unsafe_code)]
+fn mkdirat_checked(parent_fd: RawFd, name: &CStr, mode: libc::mode_t, allow_exist: bool) -> Result<(), AppError> {
+    let rc = unsafe { libc::mkdirat(parent_fd, name.as_ptr(), mode) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if allow_exist && err.raw_os_error() == Some(libc::EEXIST) {
+        return Ok(());
+    }
+    Err(AppError::AtomicPublishFailed)
+}
+
+#[allow(unsafe_code)]
+fn renameat_checked(parent_fd: RawFd, from: &CStr, to: &CStr) -> Result<(), AppError> {
+    let rc = unsafe { libc::renameat(parent_fd, from.as_ptr(), parent_fd, to.as_ptr()) };
+    if rc != 0 {
+        return Err(AppError::AtomicPublishFailed);
+    }
+    Ok(())
+}
+
+#[allow(unsafe_code)]
+fn unlinkat_raw(
+    parent_fd: RawFd,
+    name: &CStr,
+    flags: libc::c_int,
+    ignore_enoent: bool,
+) -> Result<(), AppError> {
+    let rc = unsafe { libc::unlinkat(parent_fd, name.as_ptr(), flags) };
+    if rc == 0 {
+        return Ok(());
+    }
+    if ignore_enoent && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+        return Ok(());
+    }
+    Err(AppError::AtomicPublishFailed)
+}
+
+#[allow(unsafe_code)]
+fn fsync_fd(fd: RawFd) -> Result<(), AppError> {
+    let rc = unsafe { libc::fsync(fd) };
+    if rc != 0 {
+        return Err(AppError::AtomicPublishFailed);
+    }
+    Ok(())
+}
+
+fn check_dir_stat(
+    st: &libc::stat,
+    is_strict_ancestor: bool,
+    require_owner_only: bool,
+) -> Result<(), AppError> {
+    let mode = st.st_mode;
+    if (mode & libc::S_IFMT) != libc::S_IFDIR {
+        return Err(AppError::InputCustody);
+    }
+    let group_or_world_writable = (mode & 0o022) != 0;
+    let root_sticky = st.st_uid == 0 && (mode & 0o1000) != 0;
+    if group_or_world_writable && !(is_strict_ancestor && root_sticky) {
+        return Err(AppError::InputCustody);
+    }
+    if require_owner_only && (st.st_uid != current_euid() || (mode & 0o077) != 0) {
+        return Err(AppError::InputCustody);
+    }
+    Ok(())
+}
+
+fn check_reg_stat(st: &libc::stat, require_owner_only: bool) -> Result<(), AppError> {
+    let mode = st.st_mode;
+    if (mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err(AppError::InputCustody);
+    }
+    if (mode & 0o022) != 0 {
+        return Err(AppError::InputCustody);
+    }
+    if require_owner_only && (st.st_uid != current_euid() || (mode & 0o077) != 0) {
+        return Err(AppError::InputCustody);
+    }
+    Ok(())
+}
+
+pub fn validate_single_component(name: &str) -> Result<CString, AppError> {
+    if name.is_empty() || name == "." || name == ".." {
+        return Err(AppError::InputCustody);
+    }
+    if name
+        .as_bytes()
+        .iter()
+        .any(|&b| b == 0 || b == b'/' || b == b'\\')
+    {
+        return Err(AppError::InputCustody);
+    }
+    CString::new(name).map_err(|_| AppError::InputCustody)
+}
+
+fn parse_path_components(path: &Path) -> Result<(bool, Vec<CString>), AppError> {
+    let raw = path.as_os_str().as_bytes();
+    if raw.is_empty() || raw.contains(&0) {
+        return Err(AppError::InputCustody);
+    }
+    let mut is_absolute = false;
+    let mut parts = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::RootDir => {
+                is_absolute = true;
+            }
+            Component::CurDir => {}
+            Component::Normal(seg) => {
+                let bytes = seg.as_bytes();
+                if bytes.is_empty() || bytes.contains(&0) || bytes.contains(&b'\\') {
+                    return Err(AppError::InputCustody);
+                }
+                let cstr = CString::new(bytes).map_err(|_| AppError::InputCustody)?;
+                parts.push(cstr);
+            }
+            Component::ParentDir | Component::Prefix(_) => {
+                return Err(AppError::InputCustody);
+            }
+        }
+    }
+    Ok((is_absolute, parts))
+}
+
+/// Descriptor-anchored directory handle enforcing `O_NOFOLLOW`, `fstat`
+/// ownership/mode hygiene, and atomic `*at` filesystem mutations.
+pub struct DirHandle {
+    fd: OwnedFd,
+}
+
+impl DirHandle {
+    pub fn open_existing(path: &Path, require_owner_only: bool) -> Result<Self, AppError> {
+        let (is_absolute, parts) = parse_path_components(path)?;
+        let mut cur = open_root_anchor(is_absolute)?;
+        if parts.is_empty() {
+            let st = fstat_fd(cur.as_raw_fd())?;
+            check_dir_stat(&st, false, require_owner_only)?;
+            return Ok(Self { fd: cur });
+        }
+        let last_idx = parts.len() - 1;
+        for (idx, comp) in parts.iter().enumerate() {
+            let next = openat_dir_nofollow(cur.as_raw_fd(), comp)?;
+            let st = fstat_fd(next.as_raw_fd())?;
+            let is_strict_ancestor = idx < last_idx;
+            let owner_only = !is_strict_ancestor && require_owner_only;
+            check_dir_stat(&st, is_strict_ancestor, owner_only)?;
+            cur = next;
+        }
+        Ok(Self { fd: cur })
+    }
+
+    pub fn open_or_create_owner_dir(path: &Path) -> Result<Self, AppError> {
+        let (is_absolute, parts) = parse_path_components(path)?;
+        if parts.is_empty() {
+            return Err(AppError::InputCustody);
+        }
+        let mut cur = open_root_anchor(is_absolute)?;
+        let last_idx = parts.len() - 1;
+        for (idx, comp) in parts.iter().enumerate() {
+            if idx == last_idx {
+                mkdirat_checked(cur.as_raw_fd(), comp, 0o700, true)
+                    .map_err(|_| AppError::InputCustody)?;
+                let next = openat_dir_nofollow(cur.as_raw_fd(), comp)?;
+                let st = fstat_fd(next.as_raw_fd())?;
+                check_dir_stat(&st, false, true)?;
+                return Ok(Self { fd: next });
+            }
+            let next = openat_dir_nofollow(cur.as_raw_fd(), comp)?;
+            let st = fstat_fd(next.as_raw_fd())?;
+            check_dir_stat(&st, true, false)?;
+            cur = next;
+        }
+        Err(AppError::InputCustody)
+    }
+
+    pub fn open_subdir(&self, name: &str, require_owner_only: bool) -> Result<Self, AppError> {
+        let comp = validate_single_component(name)?;
+        let next = openat_dir_nofollow(self.fd.as_raw_fd(), &comp)?;
+        let st = fstat_fd(next.as_raw_fd())?;
+        check_dir_stat(&st, false, require_owner_only)?;
+        Ok(Self { fd: next })
+    }
+
+    pub fn ensure_subdir(
+        &self,
+        name: &str,
+        mode: libc::mode_t,
+        require_owner_only: bool,
+    ) -> Result<Self, AppError> {
+        let comp = validate_single_component(name)?;
+        mkdirat_checked(self.fd.as_raw_fd(), &comp, mode, true)?;
+        let next = openat_dir_nofollow(self.fd.as_raw_fd(), &comp)?;
+        let st = fstat_fd(next.as_raw_fd())?;
+        check_dir_stat(&st, false, require_owner_only)?;
+        Ok(Self { fd: next })
+    }
+
+    pub fn create_exclusive_subdir(&self, name: &str, mode: libc::mode_t) -> Result<Self, AppError> {
+        let comp = validate_single_component(name)?;
+        mkdirat_checked(self.fd.as_raw_fd(), &comp, mode, false)?;
+        let next = openat_dir_nofollow(self.fd.as_raw_fd(), &comp)?;
+        let st = fstat_fd(next.as_raw_fd())?;
+        check_dir_stat(&st, false, true)?;
+        Ok(Self { fd: next })
+    }
+
+    pub fn exists_entry(&self, name: &str) -> Result<bool, AppError> {
+        let comp = validate_single_component(name)?;
+        Ok(fstatat_nofollow_opt(self.fd.as_raw_fd(), &comp)?.is_some())
+    }
+
+    pub fn read_file_bounded(
+        &self,
+        name: &str,
+        max_bytes: usize,
+        require_owner_only: bool,
+    ) -> Result<Vec<u8>, AppError> {
+        let comp = validate_single_component(name)?;
+        let owned = openat_reg_nofollow(self.fd.as_raw_fd(), &comp)?;
+        let st = fstat_fd(owned.as_raw_fd())?;
+        check_reg_stat(&st, require_owner_only)?;
+        if let Ok(sz) = usize::try_from(st.st_size)
+            && sz > max_bytes
+        {
+            return Err(AppError::InputTooLarge);
+        }
+        let file = File::from(owned);
+        let limit = u64::try_from(max_bytes)
+            .unwrap_or(u64::MAX - 1)
+            .saturating_add(1);
+        let mut buf = Vec::new();
+        file.take(limit)
+            .read_to_end(&mut buf)
+            .map_err(|_| AppError::InputCustody)?;
+        if buf.len() > max_bytes {
+            return Err(AppError::InputTooLarge);
+        }
+        Ok(buf)
+    }
+
+    pub fn write_file_atomic(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        mode: libc::mode_t,
+    ) -> Result<(), AppError> {
+        let dst = validate_single_component(name)?;
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_str = format!(".{name}.tmp.{}.{seq}", std::process::id());
+        let tmp = validate_single_component(&tmp_str)?;
+
+        let owned = openat_create_exclusive(self.fd.as_raw_fd(), &tmp, mode)?;
+        let mut file = File::from(owned);
+        if file.write_all(bytes).is_err() || file.sync_all().is_err() {
+            drop(file);
+            let _ = unlinkat_raw(self.fd.as_raw_fd(), &tmp, 0, true);
+            return Err(AppError::AtomicPublishFailed);
+        }
+        drop(file);
+
+        if renameat_checked(self.fd.as_raw_fd(), &tmp, &dst).is_err() {
+            let _ = unlinkat_raw(self.fd.as_raw_fd(), &tmp, 0, true);
+            return Err(AppError::AtomicPublishFailed);
+        }
+        fsync_fd(self.fd.as_raw_fd())
+    }
+
+    pub fn rename_entry(&self, from: &str, to: &str) -> Result<(), AppError> {
+        let c_from = validate_single_component(from)?;
+        let c_to = validate_single_component(to)?;
+        renameat_checked(self.fd.as_raw_fd(), &c_from, &c_to)?;
+        fsync_fd(self.fd.as_raw_fd())
+    }
+
+    pub fn unlink_file_if_exists(&self, name: &str) -> Result<(), AppError> {
+        let comp = validate_single_component(name)?;
+        unlinkat_raw(self.fd.as_raw_fd(), &comp, 0, true)
+    }
+
+    pub fn rmdir_if_empty(&self, name: &str) -> Result<(), AppError> {
+        let comp = validate_single_component(name)?;
+        let _ = unlinkat_raw(self.fd.as_raw_fd(), &comp, libc::AT_REMOVEDIR, true);
+        Ok(())
+    }
+
+    pub fn sync_dir(&self) -> Result<(), AppError> {
+        fsync_fd(self.fd.as_raw_fd())
+    }
+
+    #[allow(unsafe_code)]
+    pub fn remove_dir_recursive(&self, name: &str) -> Result<(), AppError> {
+        let comp = validate_single_component(name)?;
+        let child = openat_dir_nofollow(self.fd.as_raw_fd(), &comp)?;
+        clear_dir_contents(child.as_raw_fd())?;
+        drop(child);
+        unlinkat_raw(self.fd.as_raw_fd(), &comp, libc::AT_REMOVEDIR, true)
+    }
+}
+
+#[allow(unsafe_code)]
+fn clear_dir_contents(dirfd: RawFd) -> Result<(), AppError> {
+    let dup_fd = unsafe { libc::fcntl(dirfd, libc::F_DUPFD_CLOEXEC, 0) };
+    if dup_fd < 0 {
+        return Err(AppError::AtomicPublishFailed);
+    }
+    let dirp = unsafe { libc::fdopendir(dup_fd) };
+    if dirp.is_null() {
+        let _ = unsafe { libc::close(dup_fd) };
+        return Err(AppError::AtomicPublishFailed);
+    }
+
+    let mut entries = Vec::new();
+    loop {
+        let ent = unsafe { libc::readdir(dirp) };
+        if ent.is_null() {
+            break;
+        }
+        let name_cstr = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+        if name_cstr == c"." || name_cstr == c".." {
+            continue;
+        }
+        entries.push(name_cstr.to_owned());
+    }
+    let _ = unsafe { libc::closedir(dirp) };
+
+    for entry in entries {
+        let st = fstatat_nofollow(dirfd, &entry)?;
+        if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+            let sub = openat_dir_nofollow(dirfd, &entry)?;
+            clear_dir_contents(sub.as_raw_fd())?;
+            drop(sub);
+            unlinkat_raw(dirfd, &entry, libc::AT_REMOVEDIR, false)?;
+        } else {
+            unlinkat_raw(dirfd, &entry, 0, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// Read a regular file using continuous descriptor-anchored `openat(..., O_NOFOLLOW)`,
+/// `fstat` mode/owner verification, and bounded `.take(max_bytes + 1)` reads.
+pub fn read_regular_file_anchored(
+    path: &Path,
+    max_bytes: usize,
+    require_owner_only: bool,
+) -> Result<Vec<u8>, AppError> {
+    let (is_absolute, mut parts) = parse_path_components(path)?;
+    let Some(file_name) = parts.pop() else {
+        return Err(AppError::InputCustody);
+    };
+    let mut cur = open_root_anchor(is_absolute)?;
+    if parts.is_empty() {
+        let st = fstat_fd(cur.as_raw_fd())?;
+        check_dir_stat(&st, false, false)?;
+    } else {
+        let last_idx = parts.len() - 1;
+        for (idx, comp) in parts.iter().enumerate() {
+            let next = openat_dir_nofollow(cur.as_raw_fd(), comp)?;
+            let st = fstat_fd(next.as_raw_fd())?;
+            check_dir_stat(&st, idx < last_idx, false)?;
+            cur = next;
+        }
+    }
+    let owned = openat_reg_nofollow(cur.as_raw_fd(), &file_name)?;
+    let st = fstat_fd(owned.as_raw_fd())?;
+    check_reg_stat(&st, require_owner_only)?;
+    if let Ok(sz) = usize::try_from(st.st_size)
+        && sz > max_bytes
+    {
+        return Err(AppError::InputTooLarge);
+    }
+    let file = File::from(owned);
+    let limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX - 1)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|_| AppError::InputCustody)?;
+    if buf.len() > max_bytes {
+        return Err(AppError::InputTooLarge);
+    }
+    Ok(buf)
+}
+
+/// Verify continuous descriptor-anchored custody for a local Unix domain socket path.
+/// Refuses symlinks at any component, group/world-writable parent directories,
+/// and non-socket or world-writable endpoints.
+pub fn verify_socket_path_custody(path: &Path) -> Result<(), AppError> {
+    let (is_absolute, mut parts) = parse_path_components(path)?;
+    let Some(sock_name) = parts.pop() else {
+        return Err(AppError::InputCustody);
+    };
+    let mut cur = open_root_anchor(is_absolute)?;
+    if parts.is_empty() {
+        let st = fstat_fd(cur.as_raw_fd())?;
+        check_dir_stat(&st, false, false)?;
+    } else {
+        let last_idx = parts.len() - 1;
+        for (idx, comp) in parts.iter().enumerate() {
+            let next = openat_dir_nofollow(cur.as_raw_fd(), comp)?;
+            let st = fstat_fd(next.as_raw_fd())?;
+            check_dir_stat(&st, idx < last_idx, false)?;
+            cur = next;
+        }
+    }
+    let st = fstatat_nofollow(cur.as_raw_fd(), &sock_name)?;
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFSOCK {
+        return Err(AppError::InputCustody);
+    }
+    if (st.st_mode & 0o002) != 0 {
+        return Err(AppError::InputCustody);
+    }
+    Ok(())
+}
