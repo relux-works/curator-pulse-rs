@@ -14,19 +14,27 @@ pub(crate) fn check_supervisor_bounds(
         return Err(CoreError::SeatCountOutOfBounds);
     }
     let count = seat_count as usize;
+    let mut err_code: u8 = 0;
     let mut i: usize = 0;
     while i < count {
-        let seat = i as u8;
-        let sup = supervisors[i];
-        if sup != NO_SEAT && sup >= seat_count {
-            return Err(CoreError::InvalidSupervisor);
-        }
-        if sup == seat {
-            return Err(CoreError::SelfSupervision);
+        if err_code == 0 {
+            let seat = i as u8;
+            let sup = supervisors[i];
+            if sup != NO_SEAT && sup >= seat_count {
+                err_code = 1;
+            } else if sup == seat {
+                err_code = 2;
+            }
         }
         i += 1;
     }
-    Ok(())
+    if err_code == 1 {
+        Err(CoreError::InvalidSupervisor)
+    } else if err_code == 2 {
+        Err(CoreError::SelfSupervision)
+    } else {
+        Ok(())
+    }
 }
 
 pub(crate) fn walk_to_root(
@@ -41,24 +49,37 @@ pub(crate) fn walk_to_root(
         return Err(CoreError::InvalidSupervisor);
     }
     let mut cur = start;
+    let mut status: u8 = 0;
+    let mut depth: u8 = 0;
     let mut steps: u8 = 0;
     while steps < seat_count {
-        let parent = supervisors[cur as usize];
-        if parent == NO_SEAT {
-            return Ok(steps + 1);
+        if status == 0 {
+            let parent = supervisors[cur as usize];
+            if parent == NO_SEAT {
+                status = 1;
+                depth = steps + 1;
+            } else if parent >= seat_count {
+                status = 2;
+            } else if parent == cur {
+                status = 3;
+            } else {
+                cur = parent;
+            }
         }
-        if parent >= seat_count {
-            return Err(CoreError::InvalidSupervisor);
-        }
-        if parent == cur {
-            return Err(CoreError::SelfSupervision);
-        }
-        cur = parent;
         steps += 1;
     }
-    Err(CoreError::SupervisionCycle)
+    if status == 1 {
+        Ok(depth)
+    } else if status == 2 {
+        Err(CoreError::InvalidSupervisor)
+    } else if status == 3 {
+        Err(CoreError::SelfSupervision)
+    } else {
+        Err(CoreError::SupervisionCycle)
+    }
 }
 
+#[allow(clippy::redundant_pattern_matching)]
 pub(crate) fn check_supervisor_acyclic(
     seat_count: u8,
     supervisors: &[u8; 64],
@@ -67,12 +88,17 @@ pub(crate) fn check_supervisor_acyclic(
         return Err(CoreError::SeatCountOutOfBounds);
     }
     let count = seat_count as usize;
+    let mut first_err: Result<(), CoreError> = Ok(());
     let mut i: usize = 0;
     while i < count {
-        walk_to_root(seat_count, supervisors, i as u8)?;
+        if let Ok(()) = first_err
+            && let Err(e) = walk_to_root(seat_count, supervisors, i as u8)
+        {
+            first_err = Err(e);
+        }
         i += 1;
     }
-    Ok(())
+    first_err
 }
 
 /// Validates supervision-graph bounds, non-self supervision, and full acyclicity.
@@ -91,14 +117,19 @@ pub(crate) fn check_grant_bounds(g: &PolicyGraph, valid: u64) -> Result<(), Core
     }
     let invalid = !valid;
     let count = g.seat_count as usize;
+    let mut ok = true;
     let mut i: usize = 0;
     while i < count {
         if (g.observe_grants[i] & invalid) != 0 || (g.message_grants[i] & invalid) != 0 {
-            return Err(CoreError::PolicyCorrupt);
+            ok = false;
         }
         i += 1;
     }
-    Ok(())
+    if ok {
+        Ok(())
+    } else {
+        Err(CoreError::PolicyCorrupt)
+    }
 }
 
 pub(crate) fn check_message_implies_observe(g: &PolicyGraph) -> Result<(), CoreError> {
@@ -106,14 +137,19 @@ pub(crate) fn check_message_implies_observe(g: &PolicyGraph) -> Result<(), CoreE
         return Err(CoreError::SeatCountOutOfBounds);
     }
     let count = g.seat_count as usize;
+    let mut ok = true;
     let mut i: usize = 0;
     while i < count {
         if (g.message_grants[i] & !g.observe_grants[i]) != 0 {
-            return Err(CoreError::MessageWithoutObserve);
+            ok = false;
         }
         i += 1;
     }
-    Ok(())
+    if ok {
+        Ok(())
+    } else {
+        Err(CoreError::MessageWithoutObserve)
+    }
 }
 
 pub(crate) fn check_guest_rules(g: &PolicyGraph) -> Result<(), CoreError> {
@@ -124,19 +160,20 @@ pub(crate) fn check_guest_rules(g: &PolicyGraph) -> Result<(), CoreError> {
         return Err(CoreError::GuestDirectGrantForbidden);
     }
     let count = g.seat_count as usize;
+    let mut ok = true;
     let mut i: usize = 0;
     while i < count {
         let seat = i as u8;
         let sup = g.supervisors[i];
         if sup != NO_SEAT && has_bit(g.is_guest, sup) {
-            return Err(CoreError::GuestDirectGrantForbidden);
+            ok = false;
         }
         if has_bit(g.is_guest, seat) {
             let gw = g.gateway_target[i];
             let gw_bit = bit_of(gw);
             if has_bit(g.revoked_mask, seat) {
                 if (g.observe_grants[i] & !gw_bit) != 0 || (g.message_grants[i] & !gw_bit) != 0 {
-                    return Err(CoreError::GuestDirectGrantForbidden);
+                    ok = false;
                 }
             } else if gw >= g.seat_count
                 || gw == seat
@@ -145,14 +182,18 @@ pub(crate) fn check_guest_rules(g: &PolicyGraph) -> Result<(), CoreError> {
                 || g.observe_grants[i] != gw_bit
                 || g.message_grants[i] != gw_bit
             {
-                return Err(CoreError::GuestDirectGrantForbidden);
+                ok = false;
             }
         } else if g.gateway_target[i] != NO_SEAT {
-            return Err(CoreError::GuestDirectGrantForbidden);
+            ok = false;
         }
         i += 1;
     }
-    Ok(())
+    if ok {
+        Ok(())
+    } else {
+        Err(CoreError::GuestDirectGrantForbidden)
+    }
 }
 
 pub(crate) fn check_supervisor_auth(g: &PolicyGraph) -> Result<(), CoreError> {
@@ -160,6 +201,7 @@ pub(crate) fn check_supervisor_auth(g: &PolicyGraph) -> Result<(), CoreError> {
         return Err(CoreError::SeatCountOutOfBounds);
     }
     let count = g.seat_count as usize;
+    let mut ok = true;
     let mut i: usize = 0;
     while i < count {
         let seat = i as u8;
@@ -170,12 +212,16 @@ pub(crate) fn check_supervisor_auth(g: &PolicyGraph) -> Result<(), CoreError> {
                     || !has_bit(g.observe_grants[i], p)
                     || !has_bit(g.message_grants[i], p))
             {
-                return Err(CoreError::SupervisorNotAuthorized);
+                ok = false;
             }
         }
         i += 1;
     }
-    Ok(())
+    if ok {
+        Ok(())
+    } else {
+        Err(CoreError::SupervisorNotAuthorized)
+    }
 }
 
 /// Validates full policy integrity, supervision acyclicity, guest isolation,
@@ -213,37 +259,51 @@ pub(crate) fn walk_escalation_chain(
     let mut hops: [u8; MAX_SEATS] = [NO_SEAT; MAX_SEATS];
     let mut cur = caller;
     let mut len: u8 = 0;
-    while len < g.seat_count {
-        hops[len as usize] = cur;
-        len += 1;
-        let cur_idx = cur as usize;
-        let p = g.supervisors[cur_idx];
-        if p == NO_SEAT {
-            return Ok(EscalationPath {
-                hops,
-                len,
-                terminates_at_root: true,
-                terminates_at_gateway: false,
-            });
+    let mut status: u8 = 0;
+    let mut step: u8 = 0;
+    while step < g.seat_count {
+        if status == 0 {
+            hops[len as usize] = cur;
+            len += 1;
+            let cur_idx = cur as usize;
+            let p = g.supervisors[cur_idx];
+            if p == NO_SEAT {
+                status = 1;
+            } else if p >= g.seat_count {
+                status = 2;
+            } else if p == cur {
+                status = 3;
+            } else if has_bit(g.is_guest, p) {
+                status = 4;
+            } else if has_bit(g.revoked_mask, p)
+                || !has_bit(g.observe_grants[cur_idx], p)
+                || !has_bit(g.message_grants[cur_idx], p)
+            {
+                status = 5;
+            } else {
+                cur = p;
+            }
         }
-        if p >= g.seat_count {
-            return Err(CoreError::InvalidSupervisor);
-        }
-        if p == cur {
-            return Err(CoreError::SelfSupervision);
-        }
-        if has_bit(g.is_guest, p) {
-            return Err(CoreError::GuestDirectGrantForbidden);
-        }
-        if has_bit(g.revoked_mask, p)
-            || !has_bit(g.observe_grants[cur_idx], p)
-            || !has_bit(g.message_grants[cur_idx], p)
-        {
-            return Err(CoreError::SupervisorNotAuthorized);
-        }
-        cur = p;
+        step += 1;
     }
-    Err(CoreError::SupervisionCycle)
+    if status == 1 {
+        Ok(EscalationPath {
+            hops,
+            len,
+            terminates_at_root: true,
+            terminates_at_gateway: false,
+        })
+    } else if status == 2 {
+        Err(CoreError::InvalidSupervisor)
+    } else if status == 3 {
+        Err(CoreError::SelfSupervision)
+    } else if status == 4 {
+        Err(CoreError::GuestDirectGrantForbidden)
+    } else if status == 5 {
+        Err(CoreError::SupervisorNotAuthorized)
+    } else {
+        Err(CoreError::SupervisionCycle)
+    }
 }
 
 /// Computes the bounded authorized escalation path for an active `caller`.

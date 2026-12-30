@@ -534,8 +534,10 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
         let c_usize = usize::from(c);
         let c_seat = &compiled.seats[c_usize];
         let c_view = c_seat.view.as_ref().ok_or("active view")?;
-        let obs_mask = pulse_core::visibility::effective_observe_mask(&compiled.graph, c)?;
-        let msg_mask = pulse_core::routing::effective_message_mask(&compiled.graph, c)?;
+        let obs_mask = pulse_core::visibility::effective_observe_mask(&compiled.graph, c)
+            .map_err(AppError::from)?;
+        let msg_mask = pulse_core::routing::effective_message_mask(&compiled.graph, c)
+            .map_err(AppError::from)?;
         // message => observe unconditionally
         assert_eq!(msg_mask & !obs_mask, 0);
 
@@ -546,7 +548,8 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
             let expected_obs = c == t || explicit_obs[c_usize][t_usize];
             let expected_msg = c != t && explicit_obs[c_usize][t_usize] && explicit_msg[c_usize][t_usize];
 
-            let actual_obs = pulse_core::visibility::can_observe(&compiled.graph, c, t)?;
+            let actual_obs = pulse_core::visibility::can_observe(&compiled.graph, c, t)
+                .map_err(AppError::from)?;
             assert_eq!(actual_obs, expected_obs);
 
             let full_route = pulse_core::routing::check_route(&compiled.graph, c, t);
@@ -566,7 +569,7 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
                 assert_eq!(full_route.err(), Some(pulse_core::CoreError::RouteDenied));
                 assert_eq!(local_route.err(), Some(AppError::RouteDenied));
             } else {
-                let dec = full_route?;
+                let dec = full_route.map_err(AppError::from)?;
                 let loc = local_route?;
                 assert_eq!(WireRouteMode::from(dec.mode), loc.mode);
                 if c_seat.class == SeatClass::Guest {
