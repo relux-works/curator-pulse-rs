@@ -1,0 +1,11 @@
+/target/
+/lean/.lake/
+/lean/PulseCore.llbc
+/lean/*.llbc
+/.axiloom.json
+/.temp/
+/.ctx/
+/.codex/
+.DS_Store
+*.swp
+*.orig
