@@ -1,0 +1,1592 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use pulse_core::{
+    LabelBuf, MAX_GUIDE_BYTES, MAX_GUIDE_PEERS, MAX_LABEL_BYTES, MAX_SEATS, NO_SEAT, PolicyGraph,
+    ProjectedView,
+};
+use serde::Serialize;
+
+use crate::custody::{DirHandle, read_regular_file_anchored, validate_single_component};
+use crate::error::AppError;
+use crate::peercred::VerifiedPeerUid;
+use crate::schema::{
+    CallerSummary, DeliveryAuthDecision, DeliveryRefusalCode, DirectoryRevoked, DirectoryView,
+    ExecutionClass, GatewayView, GenerationMeta, LocalRouteOutput, MAX_DOMAINS_PER_SEAT,
+    MAX_POLICY_FILE_BYTES, MAX_TOOLS_PER_SEAT, MetaSeatRecord, PeerEntry, PrincipalBinding,
+    PulsePolicy, ROUTE_MODE_GATEWAY_ONLY, Readiness, RevocationLedger, SCHEMA_DELIVERY_AUTH,
+    SCHEMA_DIRECTORY_REVOKED, SCHEMA_DIRECTORY_VIEW, SCHEMA_GENERATION_META, SCHEMA_PULSE_POLICY,
+    SCHEMA_REVOCATIONS, SCHEMA_STORE_CURRENT, SCHEMA_TOPOLOGY_EXPORT, SeatClass,
+    SimulateRouteOutput, StoreCurrent, TopologyExport, label_from_str,
+};
+
+const EMPTY_LABEL: LabelBuf = LabelBuf {
+    bytes: [0u8; MAX_LABEL_BYTES],
+    len: 0,
+};
+
+#[derive(Debug, Clone)]
+pub struct CompiledSeat {
+    pub id: String,
+    pub index: u8,
+    pub class: SeatClass,
+    pub supervisor: Option<String>,
+    pub revoked: bool,
+    pub gateway_alias: Option<String>,
+    pub gateway_target: Option<String>,
+    pub contours: Vec<String>,
+    pub view: Option<DirectoryView>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompiledPolicy {
+    pub policy_generation: u64,
+    pub topology_generation: u64,
+    pub graph: PolicyGraph,
+    pub seats: Vec<CompiledSeat>,
+    pub seat_index: BTreeMap<String, u8>,
+    pub grants: Vec<crate::schema::GrantEntry>,
+    pub principals: Vec<PrincipalBinding>,
+    pub revoked_seats: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CompileSummary {
+    pub status: &'static str,
+    pub active_generation: u64,
+    pub seat_count: usize,
+    pub revoked_count: usize,
+}
+
+fn bit_of(idx: u8) -> u64 {
+    if usize::from(idx) >= MAX_SEATS {
+        0
+    } else {
+        1u64 << idx
+    }
+}
+
+fn has_bit(mask: u64, idx: u8) -> bool {
+    usize::from(idx) < MAX_SEATS && ((mask >> idx) & 1) != 0
+}
+
+fn render_guide_string(
+    proj: &ProjectedView,
+    caller_label: &LabelBuf,
+    escalation_label: &LabelBuf,
+    peer_labels: &[LabelBuf; MAX_GUIDE_PEERS],
+) -> Result<String, AppError> {
+    let rendered =
+        pulse_core::render::render_guide_block(proj, caller_label, escalation_label, peer_labels)
+            .map_err(AppError::from)?;
+    let len = usize::from(rendered.len);
+    if len > MAX_GUIDE_BYTES {
+        return Err(AppError::RenderBudgetExceeded);
+    }
+    let text = std::str::from_utf8(&rendered.buf[..len]).map_err(|_| AppError::ViewInvalid)?;
+    Ok(text.to_string())
+}
+
+fn normalize_attr_map(
+    raw: &BTreeMap<String, Vec<String>>,
+    seat_index: &BTreeMap<String, u8>,
+    max_per_seat: usize,
+) -> Result<BTreeMap<String, Vec<String>>, AppError> {
+    let mut out = BTreeMap::new();
+    for (seat, items) in raw {
+        let _ = label_from_str(seat)?;
+        if !seat_index.contains_key(seat) {
+            return Err(AppError::UnknownSeatRef);
+        }
+        let mut unique = BTreeSet::new();
+        for item in items {
+            let _ = label_from_str(item)?;
+            unique.insert(item.clone());
+        }
+        if unique.len() > max_per_seat {
+            return Err(AppError::PolicyInvalid);
+        }
+        out.insert(seat.clone(), unique.into_iter().collect());
+    }
+    Ok(out)
+}
+
+/// Pure in-memory compiler turning `topology-export/v1` + `pulse-policy/v1` into
+/// a verified `PolicyGraph` and canonical per-seat `directory-view/v1` projections.
+pub fn build_compiled_policy(
+    topology: &TopologyExport,
+    policy: &PulsePolicy,
+) -> Result<CompiledPolicy, AppError> {
+    if topology.schema != SCHEMA_TOPOLOGY_EXPORT {
+        return Err(AppError::TopologyInvalid);
+    }
+    if topology.seats.is_empty() || topology.seats.len() > MAX_SEATS {
+        return Err(AppError::SeatCountOutOfBounds);
+    }
+    if policy.schema != SCHEMA_PULSE_POLICY || policy.policy_generation < 1 {
+        return Err(AppError::PolicyInvalid);
+    }
+
+    let mut raw_seats = BTreeMap::new();
+    for seat in &topology.seats {
+        let _ = label_from_str(&seat.id)?;
+        if let Some(sup) = &seat.supervisor {
+            let _ = label_from_str(sup)?;
+        }
+        if raw_seats.insert(seat.id.clone(), seat.clone()).is_some() {
+            return Err(AppError::DuplicateSeat);
+        }
+    }
+
+    let sorted_seats: Vec<_> = raw_seats.into_values().collect();
+    let seat_count = u8::try_from(sorted_seats.len()).map_err(|_| AppError::SeatCountOutOfBounds)?;
+    let mut seat_index = BTreeMap::new();
+    let mut seat_labels = Vec::with_capacity(sorted_seats.len());
+    for (idx, seat) in sorted_seats.iter().enumerate() {
+        let idx_u8 = u8::try_from(idx).map_err(|_| AppError::SeatCountOutOfBounds)?;
+        seat_index.insert(seat.id.clone(), idx_u8);
+        seat_labels.push(label_from_str(&seat.id)?);
+    }
+
+    let mut supervisors = [NO_SEAT; MAX_SEATS];
+    let mut is_guest: u64 = 0;
+    let mut is_gateway: u64 = 0;
+    for (idx, seat) in sorted_seats.iter().enumerate() {
+        let idx_u8 = u8::try_from(idx).map_err(|_| AppError::SeatCountOutOfBounds)?;
+        if seat.class == SeatClass::Guest {
+            is_guest |= bit_of(idx_u8);
+        }
+        if seat.class == SeatClass::Gateway {
+            is_gateway |= bit_of(idx_u8);
+        }
+        if let Some(sup_id) = &seat.supervisor {
+            let Some(&sup_idx) = seat_index.get(sup_id) else {
+                return Err(AppError::UnknownSeatRef);
+            };
+            supervisors[idx] = sup_idx;
+        }
+    }
+
+    let mut revoked_set = BTreeSet::new();
+    let mut revoked_mask: u64 = 0;
+    for seat in &policy.revoked {
+        let _ = label_from_str(seat)?;
+        let Some(&idx) = seat_index.get(seat) else {
+            return Err(AppError::UnknownSeatRef);
+        };
+        revoked_set.insert(seat.clone());
+        revoked_mask |= bit_of(idx);
+    }
+
+    let mut seat_contours: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (contour, members) in &policy.contours {
+        let _ = label_from_str(contour)?;
+        for member in members {
+            let _ = label_from_str(member)?;
+            if !seat_index.contains_key(member) {
+                return Err(AppError::UnknownSeatRef);
+            }
+            seat_contours
+                .entry(member.clone())
+                .or_default()
+                .insert(contour.clone());
+        }
+    }
+
+    let domains_map = normalize_attr_map(&policy.domains, &seat_index, MAX_DOMAINS_PER_SEAT)?;
+    let tools_map = normalize_attr_map(&policy.tools, &seat_index, MAX_TOOLS_PER_SEAT)?;
+
+    let mut gateway_target = [NO_SEAT; MAX_SEATS];
+    let mut guest_alias_map: BTreeMap<u8, (String, String)> = BTreeMap::new();
+    for gw in &policy.gateways {
+        let _ = label_from_str(&gw.guest)?;
+        let _ = label_from_str(&gw.gateway)?;
+        let _ = label_from_str(&gw.alias)?;
+        if gw.alias == gw.guest {
+            return Err(AppError::PolicyInvalid);
+        }
+        let Some(&guest_idx) = seat_index.get(&gw.guest) else {
+            return Err(AppError::UnknownSeatRef);
+        };
+        let Some(&gw_idx) = seat_index.get(&gw.gateway) else {
+            return Err(AppError::UnknownSeatRef);
+        };
+        if guest_alias_map
+            .insert(guest_idx, (gw.alias.clone(), gw.gateway.clone()))
+            .is_some()
+        {
+            return Err(AppError::PolicyInvalid);
+        }
+        gateway_target[usize::from(guest_idx)] = gw_idx;
+    }
+
+    let mut observe_grants = [0u64; MAX_SEATS];
+    let mut message_grants = [0u64; MAX_SEATS];
+    let mut seen_grants = BTreeSet::new();
+    for grant in &policy.grants {
+        let _ = label_from_str(&grant.from)?;
+        let _ = label_from_str(&grant.to)?;
+        let Some(&from_idx) = seat_index.get(&grant.from) else {
+            return Err(AppError::UnknownSeatRef);
+        };
+        let Some(&to_idx) = seat_index.get(&grant.to) else {
+            return Err(AppError::UnknownSeatRef);
+        };
+        if !seen_grants.insert((from_idx, to_idx)) {
+            return Err(AppError::DuplicateGrant);
+        }
+        if grant.observe {
+            observe_grants[usize::from(from_idx)] |= bit_of(to_idx);
+        }
+        if grant.message {
+            message_grants[usize::from(from_idx)] |= bit_of(to_idx);
+        }
+    }
+
+    let mut seat_principal: BTreeMap<String, PrincipalBinding> = BTreeMap::new();
+    let mut owner_uids = BTreeSet::new();
+    let mut isolated_uids = BTreeSet::new();
+    let mut same_uid_lead_uids = BTreeSet::new();
+    for binding in &policy.principals {
+        let _ = label_from_str(&binding.seat)?;
+        let Some(&idx) = seat_index.get(&binding.seat) else {
+            return Err(AppError::UnknownSeatRef);
+        };
+        let seat_class = sorted_seats[usize::from(idx)].class;
+        if !binding.execution_class.matches_seat_class(seat_class) {
+            return Err(AppError::PolicyInvalid);
+        }
+        if seat_principal
+            .insert(binding.seat.clone(), binding.clone())
+            .is_some()
+        {
+            return Err(AppError::PolicyInvalid);
+        }
+        match binding.execution_class {
+            ExecutionClass::Owner => {
+                if isolated_uids.contains(&binding.uid) {
+                    return Err(AppError::PolicyInvalid);
+                }
+                owner_uids.insert(binding.uid);
+            }
+            ExecutionClass::SameUidLead => {
+                if isolated_uids.contains(&binding.uid) {
+                    return Err(AppError::PolicyInvalid);
+                }
+                same_uid_lead_uids.insert(binding.uid);
+            }
+            ExecutionClass::IsolatedWorker | ExecutionClass::Guest => {
+                if !isolated_uids.insert(binding.uid) {
+                    return Err(AppError::CallerAmbiguous);
+                }
+                if owner_uids.contains(&binding.uid) || same_uid_lead_uids.contains(&binding.uid) {
+                    return Err(AppError::PolicyInvalid);
+                }
+            }
+        }
+    }
+
+    let graph = PolicyGraph {
+        seat_count,
+        supervisors,
+        is_guest,
+        is_gateway,
+        observe_grants,
+        message_grants,
+        gateway_target,
+        revoked_mask,
+    };
+
+    pulse_core::supervision::validate_supervision(graph.seat_count, &graph.supervisors)
+        .map_err(AppError::from)?;
+    pulse_core::supervision::validate_policy(&graph).map_err(AppError::from)?;
+
+    let mut compiled_seats = Vec::with_capacity(sorted_seats.len());
+    for (idx, seat) in sorted_seats.iter().enumerate() {
+        let idx_u8 = u8::try_from(idx).map_err(|_| AppError::SeatCountOutOfBounds)?;
+        let is_revoked = has_bit(graph.revoked_mask, idx_u8);
+        let contours: Vec<String> = seat_contours
+            .get(&seat.id)
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default();
+        let (gw_alias, gw_target) = guest_alias_map
+            .get(&idx_u8)
+            .map(|(a, g)| (Some(a.clone()), Some(g.clone())))
+            .unwrap_or((None, None));
+
+        let view = if is_revoked {
+            None
+        } else {
+            let _esc = pulse_core::supervision::escalation_chain(&graph, idx_u8)
+                .map_err(AppError::from)?;
+            let obs_mask = pulse_core::visibility::effective_observe_mask(&graph, idx_u8)
+                .map_err(AppError::from)?;
+            let msg_mask = pulse_core::routing::effective_message_mask(&graph, idx_u8)
+                .map_err(AppError::from)?;
+            let proj = pulse_core::visibility::project_view(&graph, idx_u8)
+                .map_err(AppError::from)?;
+            if proj.visible_mask != obs_mask || proj.messageable_mask != msg_mask {
+                return Err(AppError::PolicyInvalid);
+            }
+
+            let (trust_boundary, adversarial_isolation) =
+                if let Some(binding) = seat_principal.get(&seat.id) {
+                    (
+                        binding.execution_class.trust_boundary().to_string(),
+                        binding.execution_class.adversarial_isolation(),
+                    )
+                } else {
+                    match seat.class {
+                        SeatClass::Operator => ("owner_admin".to_string(), false),
+                        SeatClass::Guest => ("os_uid_guest".to_string(), false),
+                        SeatClass::Lead | SeatClass::Worker | SeatClass::Gateway => {
+                            ("same_uid_cooperative".to_string(), false)
+                        }
+                    }
+                };
+
+            let supervisor = if !proj.caller_is_guest && proj.supervisor != NO_SEAT {
+                Some(sorted_seats[usize::from(proj.supervisor)].id.clone())
+            } else {
+                None
+            };
+
+            let gateway = if proj.caller_is_guest && proj.gateway != NO_SEAT {
+                let alias = gw_alias.clone().ok_or(AppError::PolicyInvalid)?;
+                Some(GatewayView {
+                    alias,
+                    route_mode: ROUTE_MODE_GATEWAY_ONLY.to_string(),
+                })
+            } else {
+                None
+            };
+
+            let mut peers = Vec::with_capacity(usize::from(proj.visible_peer_count));
+            for peer_idx in 0..graph.seat_count {
+                if has_bit(proj.peer_mask, peer_idx) {
+                    let observable = pulse_core::visibility::can_observe(&graph, idx_u8, peer_idx)
+                        .map_err(AppError::from)?;
+                    if !observable {
+                        return Err(AppError::PolicyInvalid);
+                    }
+                    let peer_id = &sorted_seats[usize::from(peer_idx)].id;
+                    peers.push(PeerEntry {
+                        seat: peer_id.clone(),
+                        domains: domains_map.get(peer_id).cloned().unwrap_or_default(),
+                        tools: tools_map.get(peer_id).cloned().unwrap_or_default(),
+                        can_message: has_bit(proj.messageable_mask, peer_idx),
+                        readiness: Readiness::Unknown,
+                    });
+                }
+            }
+
+            let escalation_label = if let Some(sup) = &supervisor {
+                label_from_str(sup)?
+            } else if let Some(gw) = &gateway {
+                label_from_str(&gw.alias)?
+            } else {
+                EMPTY_LABEL
+            };
+
+            let mut peer_labels = [EMPTY_LABEL; MAX_GUIDE_PEERS];
+            for (dst, &p_idx) in peer_labels
+                .iter_mut()
+                .zip(proj.guide_peers.iter())
+                .take(usize::from(proj.guide_peer_count))
+            {
+                if p_idx == NO_SEAT || p_idx >= graph.seat_count {
+                    return Err(AppError::PolicyInvalid);
+                }
+                *dst = seat_labels[usize::from(p_idx)];
+            }
+
+            let guide_block = render_guide_string(
+                &proj,
+                &seat_labels[idx],
+                &escalation_label,
+                &peer_labels,
+            )?;
+
+            Some(DirectoryView {
+                schema: SCHEMA_DIRECTORY_VIEW.to_string(),
+                caller: CallerSummary {
+                    seat: seat.id.clone(),
+                    class: seat.class,
+                    trust_boundary,
+                    adversarial_isolation,
+                },
+                supervisor,
+                gateway,
+                visible_peer_count: peers.len(),
+                guide_peers_truncated: proj.peers_truncated,
+                peers,
+                guide_block,
+            })
+        };
+
+        compiled_seats.push(CompiledSeat {
+            id: seat.id.clone(),
+            index: idx_u8,
+            class: seat.class,
+            supervisor: seat.supervisor.clone(),
+            revoked: is_revoked,
+            gateway_alias: gw_alias,
+            gateway_target: gw_target,
+            contours,
+            view,
+        });
+    }
+
+    Ok(CompiledPolicy {
+        policy_generation: policy.policy_generation,
+        topology_generation: topology.generation,
+        graph,
+        seats: compiled_seats,
+        seat_index,
+        grants: policy.grants.clone(),
+        principals: policy.principals.clone(),
+        revoked_seats: revoked_set.into_iter().collect(),
+    })
+}
+
+pub fn load_topology_and_policy(
+    topology_path: &Path,
+    policy_path: &Path,
+) -> Result<(TopologyExport, PulsePolicy), AppError> {
+    let topo_bytes = read_regular_file_anchored(topology_path, MAX_POLICY_FILE_BYTES, false)?;
+    let topology: TopologyExport =
+        serde_json::from_slice(&topo_bytes).map_err(|_| AppError::TopologyInvalid)?;
+
+    let policy_bytes = read_regular_file_anchored(policy_path, MAX_POLICY_FILE_BYTES, true)?;
+    let policy_str = std::str::from_utf8(&policy_bytes).map_err(|_| AppError::PolicyInvalid)?;
+    let policy: PulsePolicy = toml::from_str(policy_str).map_err(|_| AppError::PolicyInvalid)?;
+
+    Ok((topology, policy))
+}
+
+fn load_store_current(store_dir: &DirHandle) -> Result<Option<StoreCurrent>, AppError> {
+    if !store_dir.exists_entry("current.json")? {
+        return Ok(None);
+    }
+    let bytes = store_dir.read_file_bounded("current.json", MAX_POLICY_FILE_BYTES, true)?;
+    let cur: StoreCurrent =
+        serde_json::from_slice(&bytes).map_err(|_| AppError::ViewInvalid)?;
+    if cur.schema != SCHEMA_STORE_CURRENT {
+        return Err(AppError::ViewInvalid);
+    }
+    let _ = validate_single_component(&cur.generation_dir)?;
+    Ok(Some(cur))
+}
+
+fn load_revocation_ledger(store_dir: &DirHandle) -> Result<Option<RevocationLedger>, AppError> {
+    if !store_dir.exists_entry("revocations.json")? {
+        return Ok(None);
+    }
+    let bytes = store_dir.read_file_bounded("revocations.json", MAX_POLICY_FILE_BYTES, true)?;
+    let ledger: RevocationLedger =
+        serde_json::from_slice(&bytes).map_err(|_| AppError::ViewInvalid)?;
+    if ledger.schema != SCHEMA_REVOCATIONS {
+        return Err(AppError::ViewInvalid);
+    }
+    for seat in &ledger.revoked_seats {
+        let _ = label_from_str(seat)?;
+    }
+    Ok(Some(ledger))
+}
+
+fn load_generation_meta(
+    store_dir: &DirHandle,
+    current: &StoreCurrent,
+) -> Result<GenerationMeta, AppError> {
+    let gens_dir = store_dir.open_subdir("generations", true)?;
+    let active_dir = gens_dir.open_subdir(&current.generation_dir, true)?;
+    let bytes = active_dir.read_file_bounded("meta.json", MAX_POLICY_FILE_BYTES, true)?;
+    let meta: GenerationMeta =
+        serde_json::from_slice(&bytes).map_err(|_| AppError::ViewInvalid)?;
+    if meta.schema != SCHEMA_GENERATION_META || meta.policy_generation != current.active_generation
+    {
+        return Err(AppError::ViewInvalid);
+    }
+    Ok(meta)
+}
+
+/// Compile `topology-export/v1` + `pulse-policy/v1` and atomically publish an
+/// immutable generation directory + per-principal views + `current.json`.
+pub fn compile_store(
+    topology_path: &Path,
+    policy_path: &Path,
+    store_path: &Path,
+) -> Result<CompileSummary, AppError> {
+    let (topology, policy) = load_topology_and_policy(topology_path, policy_path)?;
+    let compiled = build_compiled_policy(&topology, &policy)?;
+
+    let store_dir = DirHandle::open_or_create_owner_dir(store_path)?;
+    let prior_current = load_store_current(&store_dir)?;
+    let mut prior_seats: BTreeSet<String> = BTreeSet::new();
+    if let Some(prior) = &prior_current {
+        if compiled.policy_generation <= prior.active_generation {
+            return Err(AppError::GenerationRollback);
+        }
+        if let Ok(prior_meta) = load_generation_meta(&store_dir, prior) {
+            for s in prior_meta.seats {
+                prior_seats.insert(s.id);
+            }
+        }
+    }
+
+    let gens_dir = store_dir.ensure_subdir("generations", 0o700, true)?;
+    let final_gen_name = format!("gen-{:08}", compiled.policy_generation);
+    if gens_dir.exists_entry(&final_gen_name)? {
+        return Err(AppError::GenerationRollback);
+    }
+
+    let tmp_gen_name = format!("{final_gen_name}.tmp.{}", std::process::id());
+    let staging_dir = gens_dir.create_exclusive_subdir(&tmp_gen_name, 0o700)?;
+
+    let stage_result = (|| -> Result<(), AppError> {
+        let seats_dir = staging_dir.create_exclusive_subdir("seats", 0o700)?;
+        for seat in &compiled.seats {
+            let file_name = format!("{}.json", seat.id);
+            let bytes = serialize_seat_artifact(seat)?;
+            seats_dir.write_file_atomic(&file_name, &bytes, 0o600)?;
+        }
+        seats_dir.sync_dir()?;
+
+        let meta = GenerationMeta {
+            schema: SCHEMA_GENERATION_META.to_string(),
+            policy_generation: compiled.policy_generation,
+            topology_generation: compiled.topology_generation,
+            seats: compiled
+                .seats
+                .iter()
+                .map(|s| MetaSeatRecord {
+                    id: s.id.clone(),
+                    index: s.index,
+                    class: s.class,
+                    supervisor: s.supervisor.clone(),
+                    revoked: s.revoked,
+                    gateway_alias: s.gateway_alias.clone(),
+                    gateway_target: s.gateway_target.clone(),
+                    contours: s.contours.clone(),
+                })
+                .collect(),
+            grants: compiled.grants.clone(),
+            principals: compiled.principals.clone(),
+        };
+        let meta_bytes =
+            serde_json::to_vec_pretty(&meta).map_err(|_| AppError::AtomicPublishFailed)?;
+        staging_dir.write_file_atomic("meta.json", &meta_bytes, 0o600)?;
+        staging_dir.sync_dir()
+    })();
+
+    drop(staging_dir);
+    if let Err(err) = stage_result {
+        let _ = gens_dir.remove_dir_recursive(&tmp_gen_name);
+        return Err(err);
+    }
+
+    if let Err(err) = gens_dir.rename_entry(&tmp_gen_name, &final_gen_name) {
+        let _ = gens_dir.remove_dir_recursive(&tmp_gen_name);
+        return Err(err);
+    }
+
+    let prior_ledger = load_revocation_ledger(&store_dir)?;
+    let (prior_epoch, prior_revoked) = prior_ledger
+        .map(|l| (l.revocation_epoch, l.revoked_seats))
+        .unwrap_or((0, Vec::new()));
+    let next_epoch = if prior_revoked != compiled.revoked_seats {
+        prior_epoch.saturating_add(1)
+    } else {
+        prior_epoch
+    };
+    let next_ledger = RevocationLedger {
+        schema: SCHEMA_REVOCATIONS.to_string(),
+        revocation_epoch: next_epoch,
+        revoked_seats: compiled.revoked_seats.clone(),
+    };
+    let ledger_bytes =
+        serde_json::to_vec_pretty(&next_ledger).map_err(|_| AppError::AtomicPublishFailed)?;
+    store_dir.write_file_atomic("revocations.json", &ledger_bytes, 0o600)?;
+
+    let principals_dir = store_dir.ensure_subdir("principals", 0o700, false)?;
+    let mut new_seats = BTreeSet::new();
+    for seat in &compiled.seats {
+        new_seats.insert(seat.id.clone());
+        let seat_dir = principals_dir.ensure_subdir(&seat.id, 0o700, false)?;
+        let bytes = serialize_seat_artifact(seat)?;
+        seat_dir.write_file_atomic("view.json", &bytes, 0o640)?;
+    }
+
+    for removed in prior_seats.difference(&new_seats) {
+        if let Ok(old_dir) = principals_dir.open_subdir(removed, false) {
+            let _ = old_dir.unlink_file_if_exists("view.json");
+            drop(old_dir);
+            let _ = principals_dir.rmdir_if_empty(removed);
+        }
+    }
+    principals_dir.sync_dir()?;
+
+    let current = StoreCurrent {
+        schema: SCHEMA_STORE_CURRENT.to_string(),
+        active_generation: compiled.policy_generation,
+        generation_dir: final_gen_name,
+    };
+    let cur_bytes =
+        serde_json::to_vec_pretty(&current).map_err(|_| AppError::AtomicPublishFailed)?;
+    store_dir.write_file_atomic("current.json", &cur_bytes, 0o600)?;
+
+    Ok(CompileSummary {
+        status: "ok",
+        active_generation: compiled.policy_generation,
+        seat_count: compiled.seats.len(),
+        revoked_count: compiled.revoked_seats.len(),
+    })
+}
+
+fn serialize_seat_artifact(seat: &CompiledSeat) -> Result<Vec<u8>, AppError> {
+    if let Some(view) = &seat.view {
+        serde_json::to_vec_pretty(view).map_err(|_| AppError::AtomicPublishFailed)
+    } else {
+        let tombstone = DirectoryRevoked {
+            schema: SCHEMA_DIRECTORY_REVOKED.to_string(),
+            seat: seat.id.clone(),
+        };
+        serde_json::to_vec_pretty(&tombstone).map_err(|_| AppError::AtomicPublishFailed)
+    }
+}
+
+/// Immediately append `seat` to `<store>/revocations.json` (incrementing
+/// `revocation_epoch`) and overwrite `<store>/principals/<seat>/view.json` with
+/// a fail-closed `directory-revoked/v1` tombstone.
+pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, AppError> {
+    let _ = label_from_str(seat)?;
+    let store_dir = DirHandle::open_existing(store_path, true)?;
+    let Some(_current) = load_store_current(&store_dir)? else {
+        return Err(AppError::InputCustody);
+    };
+
+    let prior = load_revocation_ledger(&store_dir)?;
+    let mut revoked_set = BTreeSet::new();
+    let prior_epoch = if let Some(ledger) = prior {
+        for s in ledger.revoked_seats {
+            revoked_set.insert(s);
+        }
+        ledger.revocation_epoch
+    } else {
+        0
+    };
+    revoked_set.insert(seat.to_string());
+
+    let next_ledger = RevocationLedger {
+        schema: SCHEMA_REVOCATIONS.to_string(),
+        revocation_epoch: prior_epoch.saturating_add(1),
+        revoked_seats: revoked_set.into_iter().collect(),
+    };
+    let ledger_bytes =
+        serde_json::to_vec_pretty(&next_ledger).map_err(|_| AppError::AtomicPublishFailed)?;
+    store_dir.write_file_atomic("revocations.json", &ledger_bytes, 0o600)?;
+
+    let principals_dir = store_dir.ensure_subdir("principals", 0o700, false)?;
+    let seat_dir = principals_dir.ensure_subdir(seat, 0o700, false)?;
+    let tombstone = DirectoryRevoked {
+        schema: SCHEMA_DIRECTORY_REVOKED.to_string(),
+        seat: seat.to_string(),
+    };
+    let tomb_bytes =
+        serde_json::to_vec_pretty(&tombstone).map_err(|_| AppError::AtomicPublishFailed)?;
+    seat_dir.write_file_atomic("view.json", &tomb_bytes, 0o640)?;
+
+    Ok(next_ledger)
+}
+
+pub fn verify_directory_view(view: &DirectoryView) -> Result<(), AppError> {
+    if view.schema != SCHEMA_DIRECTORY_VIEW {
+        return Err(AppError::ViewInvalid);
+    }
+    let caller_label = label_from_str(&view.caller.seat)?;
+    let valid_boundary = matches!(
+        view.caller.trust_boundary.as_str(),
+        "owner_admin" | "same_uid_cooperative" | "os_uid_isolated" | "os_uid_guest"
+    );
+    if !valid_boundary {
+        return Err(AppError::ViewInvalid);
+    }
+
+    let is_guest = view.caller.class == SeatClass::Guest;
+    if is_guest {
+        if view.supervisor.is_some()
+            || !view.peers.is_empty()
+            || view.visible_peer_count != 0
+            || view.guide_peers_truncated
+        {
+            return Err(AppError::ViewInvalid);
+        }
+        if let Some(gw) = &view.gateway {
+            if gw.route_mode != ROUTE_MODE_GATEWAY_ONLY || gw.alias == view.caller.seat {
+                return Err(AppError::ViewInvalid);
+            }
+            let _ = label_from_str(&gw.alias)?;
+        }
+    } else {
+        if view.gateway.is_some() {
+            return Err(AppError::ViewInvalid);
+        }
+        if let Some(sup) = &view.supervisor {
+            if sup == &view.caller.seat {
+                return Err(AppError::ViewInvalid);
+            }
+            let _ = label_from_str(sup)?;
+        }
+    }
+
+    if view.peers.len() != view.visible_peer_count
+        || view.peers.len() > MAX_SEATS
+        || view.guide_peers_truncated != (view.peers.len() > MAX_GUIDE_PEERS)
+    {
+        return Err(AppError::ViewInvalid);
+    }
+
+    let mut prev_seat: Option<&str> = None;
+    let mut peer_labels = [EMPTY_LABEL; MAX_GUIDE_PEERS];
+    for (idx, peer) in view.peers.iter().enumerate() {
+        let peer_label = label_from_str(&peer.seat)?;
+        if peer.seat == view.caller.seat || view.supervisor.as_deref() == Some(peer.seat.as_str()) {
+            return Err(AppError::ViewInvalid);
+        }
+        if let Some(prev) = prev_seat
+            && prev >= peer.seat.as_str()
+        {
+            return Err(AppError::ViewInvalid);
+        }
+        prev_seat = Some(peer.seat.as_str());
+
+        if peer.domains.len() > MAX_DOMAINS_PER_SEAT || peer.tools.len() > MAX_TOOLS_PER_SEAT {
+            return Err(AppError::ViewInvalid);
+        }
+        let mut prev_dom: Option<&str> = None;
+        for dom in &peer.domains {
+            let _ = label_from_str(dom)?;
+            if let Some(prev) = prev_dom
+                && prev >= dom.as_str()
+            {
+                return Err(AppError::ViewInvalid);
+            }
+            prev_dom = Some(dom.as_str());
+        }
+        let mut prev_tool: Option<&str> = None;
+        for tool in &peer.tools {
+            let _ = label_from_str(tool)?;
+            if let Some(prev) = prev_tool
+                && prev >= tool.as_str()
+            {
+                return Err(AppError::ViewInvalid);
+            }
+            prev_tool = Some(tool.as_str());
+        }
+
+        if idx < MAX_GUIDE_PEERS {
+            peer_labels[idx] = peer_label;
+        }
+    }
+
+    let guide_peer_count =
+        u8::try_from(view.peers.len().min(MAX_GUIDE_PEERS)).map_err(|_| AppError::ViewInvalid)?;
+    let visible_peer_count =
+        u8::try_from(view.visible_peer_count).map_err(|_| AppError::ViewInvalid)?;
+
+    let escalation_label = if let Some(sup) = &view.supervisor {
+        label_from_str(sup)?
+    } else if let Some(gw) = &view.gateway {
+        label_from_str(&gw.alias)?
+    } else {
+        EMPTY_LABEL
+    };
+
+    let reconstructed = ProjectedView {
+        caller: 0,
+        caller_is_guest: is_guest,
+        supervisor: if !is_guest && view.supervisor.is_some() {
+            1
+        } else {
+            NO_SEAT
+        },
+        gateway: if is_guest && view.gateway.is_some() {
+            1
+        } else {
+            NO_SEAT
+        },
+        visible_mask: 0,
+        peer_mask: 0,
+        messageable_mask: 0,
+        visible_peer_count,
+        peers_truncated: view.guide_peers_truncated,
+        guide_peers: [NO_SEAT; MAX_GUIDE_PEERS],
+        guide_peer_count,
+    };
+
+    let expected_guide =
+        render_guide_string(&reconstructed, &caller_label, &escalation_label, &peer_labels)?;
+    if expected_guide != view.guide_block || view.guide_block.len() > MAX_GUIDE_BYTES {
+        return Err(AppError::ViewInvalid);
+    }
+
+    Ok(())
+}
+
+pub fn parse_and_verify_view_bytes(bytes: &[u8]) -> Result<DirectoryView, AppError> {
+    if let Ok(revoked) = serde_json::from_slice::<DirectoryRevoked>(bytes)
+        && revoked.schema == SCHEMA_DIRECTORY_REVOKED
+    {
+        return Err(AppError::Revoked);
+    }
+    let view: DirectoryView = serde_json::from_slice(bytes).map_err(|_| AppError::ViewInvalid)?;
+    verify_directory_view(&view)?;
+    Ok(view)
+}
+
+/// Load a `directory-view/v1` file via descriptor-anchored custody, fail closed
+/// on `directory-revoked/v1`, validate all labels via `pulse_core::render::validate_label`,
+/// and re-render `guide_block` via `pulse_core::render::render_guide_block` to reject tampering.
+pub fn load_and_verify_view(view_path: &Path) -> Result<DirectoryView, AppError> {
+    let bytes = read_regular_file_anchored(view_path, MAX_POLICY_FILE_BYTES, false)?;
+    parse_and_verify_view_bytes(&bytes)
+}
+
+fn filter_live_revocations_into_view(
+    mut view: DirectoryView,
+    revoked_set: &BTreeSet<String>,
+    caller_gateway_target: Option<&str>,
+) -> Result<DirectoryView, AppError> {
+    let mut changed = false;
+    if let Some(sup) = &view.supervisor
+        && revoked_set.contains(sup)
+    {
+        view.supervisor = None;
+        changed = true;
+    }
+    if view.gateway.is_some()
+        && let Some(gw_target) = caller_gateway_target
+        && revoked_set.contains(gw_target)
+    {
+        view.gateway = None;
+        changed = true;
+    }
+    let before = view.peers.len();
+    view.peers.retain(|p| !revoked_set.contains(&p.seat));
+    if view.peers.len() != before {
+        view.visible_peer_count = view.peers.len();
+        view.guide_peers_truncated = view.peers.len() > MAX_GUIDE_PEERS;
+        changed = true;
+    }
+    if changed {
+        let caller_label = label_from_str(&view.caller.seat)?;
+        let is_guest = view.caller.class == SeatClass::Guest;
+        let escalation_label = if let Some(sup) = &view.supervisor {
+            label_from_str(sup)?
+        } else if let Some(gw) = &view.gateway {
+            label_from_str(&gw.alias)?
+        } else {
+            EMPTY_LABEL
+        };
+        let mut peer_labels = [EMPTY_LABEL; MAX_GUIDE_PEERS];
+        for (idx, peer) in view.peers.iter().take(MAX_GUIDE_PEERS).enumerate() {
+            peer_labels[idx] = label_from_str(&peer.seat)?;
+        }
+        let guide_peer_count = u8::try_from(view.peers.len().min(MAX_GUIDE_PEERS))
+            .map_err(|_| AppError::ViewInvalid)?;
+        let visible_peer_count =
+            u8::try_from(view.visible_peer_count).map_err(|_| AppError::ViewInvalid)?;
+        let reconstructed = ProjectedView {
+            caller: 0,
+            caller_is_guest: is_guest,
+            supervisor: if !is_guest && view.supervisor.is_some() {
+                1
+            } else {
+                NO_SEAT
+            },
+            gateway: if is_guest && view.gateway.is_some() {
+                1
+            } else {
+                NO_SEAT
+            },
+            visible_mask: 0,
+            peer_mask: 0,
+            messageable_mask: 0,
+            visible_peer_count,
+            peers_truncated: view.guide_peers_truncated,
+            guide_peers: [NO_SEAT; MAX_GUIDE_PEERS],
+            guide_peer_count,
+        };
+        view.guide_block =
+            render_guide_string(&reconstructed, &caller_label, &escalation_label, &peer_labels)?;
+    }
+    Ok(view)
+}
+
+/// Resolve a kernel-authenticated `VerifiedPeerUid` against the active generation's
+/// owner store + `revocations.json`, returning the verified `DirectoryView`.
+pub fn load_seat_from_store(
+    store_path: &Path,
+    peer: VerifiedPeerUid,
+) -> Result<DirectoryView, AppError> {
+    let store_dir = DirHandle::open_existing(store_path, true)?;
+    let Some(current) = load_store_current(&store_dir)? else {
+        return Err(AppError::InputCustody);
+    };
+    let ledger = load_revocation_ledger(&store_dir)?;
+    let meta = load_generation_meta(&store_dir, &current)?;
+
+    let matches: Vec<&PrincipalBinding> = meta
+        .principals
+        .iter()
+        .filter(|p| p.uid == peer.as_raw())
+        .collect();
+    if matches.is_empty() {
+        return Err(AppError::CallerUnknown);
+    }
+    if matches.len() > 1 {
+        return Err(AppError::CallerAmbiguous);
+    }
+    let binding = matches[0];
+
+    let mut revoked_set = BTreeSet::new();
+    if let Some(l) = &ledger {
+        for s in &l.revoked_seats {
+            revoked_set.insert(s.clone());
+        }
+    }
+    let seat_rec = meta
+        .seats
+        .iter()
+        .find(|s| s.id == binding.seat)
+        .ok_or(AppError::CallerUnknown)?;
+    if seat_rec.revoked || revoked_set.contains(&binding.seat) {
+        return Err(AppError::Revoked);
+    }
+
+    let gens_dir = store_dir.open_subdir("generations", true)?;
+    let active_dir = gens_dir.open_subdir(&current.generation_dir, true)?;
+    let seats_dir = active_dir.open_subdir("seats", true)?;
+    let file_name = format!("{}.json", binding.seat);
+    let bytes = seats_dir.read_file_bounded(&file_name, MAX_POLICY_FILE_BYTES, true)?;
+    let view = parse_and_verify_view_bytes(&bytes)?;
+    filter_live_revocations_into_view(view, &revoked_set, seat_rec.gateway_target.as_deref())
+}
+
+fn rebuild_graph_from_meta(meta: &GenerationMeta) -> Result<(PolicyGraph, BTreeMap<String, u8>), AppError> {
+    if meta.seats.is_empty() || meta.seats.len() > MAX_SEATS {
+        return Err(AppError::PolicyInvalid);
+    }
+    let seat_count = u8::try_from(meta.seats.len()).map_err(|_| AppError::PolicyInvalid)?;
+    let mut seat_index = BTreeMap::new();
+    for (i, rec) in meta.seats.iter().enumerate() {
+        let i_u8 = u8::try_from(i).map_err(|_| AppError::PolicyInvalid)?;
+        if rec.index != i_u8 {
+            return Err(AppError::PolicyInvalid);
+        }
+        let _ = label_from_str(&rec.id)?;
+        if seat_index.insert(rec.id.clone(), i_u8).is_some() {
+            return Err(AppError::PolicyInvalid);
+        }
+    }
+
+    let mut supervisors = [NO_SEAT; MAX_SEATS];
+    let mut is_guest: u64 = 0;
+    let mut is_gateway: u64 = 0;
+    let mut gateway_target = [NO_SEAT; MAX_SEATS];
+    let mut revoked_mask: u64 = 0;
+
+    for (i, rec) in meta.seats.iter().enumerate() {
+        let i_u8 = u8::try_from(i).map_err(|_| AppError::PolicyInvalid)?;
+        if rec.class == SeatClass::Guest {
+            is_guest |= bit_of(i_u8);
+        }
+        if rec.class == SeatClass::Gateway {
+            is_gateway |= bit_of(i_u8);
+        }
+        if rec.revoked {
+            revoked_mask |= bit_of(i_u8);
+        }
+        if let Some(sup) = &rec.supervisor {
+            let Some(&sup_idx) = seat_index.get(sup) else {
+                return Err(AppError::PolicyInvalid);
+            };
+            supervisors[i] = sup_idx;
+        }
+        if let Some(gw) = &rec.gateway_target {
+            let Some(&gw_idx) = seat_index.get(gw) else {
+                return Err(AppError::PolicyInvalid);
+            };
+            gateway_target[i] = gw_idx;
+        }
+    }
+
+    let mut observe_grants = [0u64; MAX_SEATS];
+    let mut message_grants = [0u64; MAX_SEATS];
+    for g in &meta.grants {
+        let Some(&from_idx) = seat_index.get(&g.from) else {
+            return Err(AppError::PolicyInvalid);
+        };
+        let Some(&to_idx) = seat_index.get(&g.to) else {
+            return Err(AppError::PolicyInvalid);
+        };
+        if g.observe {
+            observe_grants[usize::from(from_idx)] |= bit_of(to_idx);
+        }
+        if g.message {
+            message_grants[usize::from(from_idx)] |= bit_of(to_idx);
+        }
+    }
+
+    let graph = PolicyGraph {
+        seat_count,
+        supervisors,
+        is_guest,
+        is_gateway,
+        observe_grants,
+        message_grants,
+        gateway_target,
+        revoked_mask,
+    };
+    pulse_core::supervision::validate_policy(&graph).map_err(AppError::from)?;
+    Ok((graph, seat_index))
+}
+
+fn deny_delivery(
+    caller: Option<String>,
+    target: &str,
+    request_id: &str,
+    bound_generation: u64,
+    revocation_epoch: u64,
+    code: DeliveryRefusalCode,
+) -> DeliveryAuthDecision {
+    DeliveryAuthDecision {
+        schema: SCHEMA_DELIVERY_AUTH.to_string(),
+        caller,
+        target: target.to_string(),
+        request_id: request_id.to_string(),
+        bound_generation,
+        revocation_epoch,
+        permitted: false,
+        mode: None,
+        refusal_code: Some(code),
+    }
+}
+
+/// Authoritative kernel-authenticated delivery check for Host enforcement (`SPEC-004`).
+/// Accepts ONLY a sealed `VerifiedPeerUid`, consults live `current.json`,
+/// `revocations.json`, and owner `meta.json`, and adjudicates strictly via
+/// `pulse_core::visibility::can_observe` and `pulse_core::routing::check_route`.
+pub fn authorize_delivery_for_peer(
+    store_path: &Path,
+    peer: VerifiedPeerUid,
+    target: &str,
+    request_id: &str,
+) -> DeliveryAuthDecision {
+    let Ok(store_dir) = DirHandle::open_existing(store_path, true) else {
+        return deny_delivery(
+            None,
+            target,
+            request_id,
+            0,
+            0,
+            DeliveryRefusalCode::PolicyUnavailable,
+        );
+    };
+    let Ok(Some(current)) = load_store_current(&store_dir) else {
+        return deny_delivery(
+            None,
+            target,
+            request_id,
+            0,
+            0,
+            DeliveryRefusalCode::PolicyUnavailable,
+        );
+    };
+    let Ok(ledger_opt) = load_revocation_ledger(&store_dir) else {
+        return deny_delivery(
+            None,
+            target,
+            request_id,
+            current.active_generation,
+            0,
+            DeliveryRefusalCode::PolicyUnavailable,
+        );
+    };
+    let rev_epoch = ledger_opt.as_ref().map_or(0, |l| l.revocation_epoch);
+    let Ok(meta) = load_generation_meta(&store_dir, &current) else {
+        return deny_delivery(
+            None,
+            target,
+            request_id,
+            current.active_generation,
+            rev_epoch,
+            DeliveryRefusalCode::PolicyUnavailable,
+        );
+    };
+    let Ok((mut graph, seat_index)) = rebuild_graph_from_meta(&meta) else {
+        return deny_delivery(
+            None,
+            target,
+            request_id,
+            current.active_generation,
+            rev_epoch,
+            DeliveryRefusalCode::PolicyUnavailable,
+        );
+    };
+
+    let mut revoked_set = BTreeSet::new();
+    if let Some(ledger) = &ledger_opt {
+        for seat in &ledger.revoked_seats {
+            revoked_set.insert(seat.clone());
+            if let Some(&idx) = seat_index.get(seat) {
+                graph.revoked_mask |= bit_of(idx);
+            }
+        }
+    }
+
+    let matches: Vec<&PrincipalBinding> = meta
+        .principals
+        .iter()
+        .filter(|p| p.uid == peer.as_raw())
+        .collect();
+    if matches.is_empty() {
+        return deny_delivery(
+            None,
+            target,
+            request_id,
+            current.active_generation,
+            rev_epoch,
+            DeliveryRefusalCode::CallerUnknown,
+        );
+    }
+    if matches.len() > 1 {
+        return deny_delivery(
+            None,
+            target,
+            request_id,
+            current.active_generation,
+            rev_epoch,
+            DeliveryRefusalCode::CallerAmbiguous,
+        );
+    }
+
+    let binding = matches[0];
+    let caller_seat = binding.seat.clone();
+    let Some(&caller_idx) = seat_index.get(&caller_seat) else {
+        return deny_delivery(
+            None,
+            target,
+            request_id,
+            current.active_generation,
+            rev_epoch,
+            DeliveryRefusalCode::CallerUnknown,
+        );
+    };
+    let caller_rec = &meta.seats[usize::from(caller_idx)];
+    if caller_rec.revoked || revoked_set.contains(&caller_seat) {
+        return deny_delivery(
+            Some(caller_seat),
+            target,
+            request_id,
+            current.active_generation,
+            rev_epoch,
+            DeliveryRefusalCode::Revoked,
+        );
+    }
+
+    if label_from_str(target).is_err() {
+        return deny_delivery(
+            Some(caller_seat),
+            target,
+            request_id,
+            current.active_generation,
+            rev_epoch,
+            DeliveryRefusalCode::AccessDenied,
+        );
+    }
+
+    let target_idx = if caller_rec.class == SeatClass::Guest {
+        if caller_rec.gateway_alias.as_deref() == Some(target) {
+            caller_rec
+                .gateway_target
+                .as_deref()
+                .and_then(|gw| seat_index.get(gw).copied())
+        } else {
+            None
+        }
+    } else {
+        seat_index.get(target).copied()
+    };
+
+    let Some(target_idx) = target_idx else {
+        return deny_delivery(
+            Some(caller_seat),
+            target,
+            request_id,
+            current.active_generation,
+            rev_epoch,
+            DeliveryRefusalCode::AccessDenied,
+        );
+    };
+
+    match pulse_core::visibility::can_observe(&graph, caller_idx, target_idx) {
+        Ok(true) => {}
+        Ok(false) => {
+            return deny_delivery(
+                Some(caller_seat),
+                target,
+                request_id,
+                current.active_generation,
+                rev_epoch,
+                DeliveryRefusalCode::AccessDenied,
+            );
+        }
+        Err(pulse_core::CoreError::Revoked) => {
+            return deny_delivery(
+                Some(caller_seat),
+                target,
+                request_id,
+                current.active_generation,
+                rev_epoch,
+                DeliveryRefusalCode::Revoked,
+            );
+        }
+        Err(_) => {
+            return deny_delivery(
+                Some(caller_seat),
+                target,
+                request_id,
+                current.active_generation,
+                rev_epoch,
+                DeliveryRefusalCode::PolicyUnavailable,
+            );
+        }
+    }
+
+    let decision = match pulse_core::routing::check_route(&graph, caller_idx, target_idx) {
+        Ok(d) => d,
+        Err(pulse_core::CoreError::AccessDenied) => {
+            return deny_delivery(
+                Some(caller_seat),
+                target,
+                request_id,
+                current.active_generation,
+                rev_epoch,
+                DeliveryRefusalCode::AccessDenied,
+            );
+        }
+        Err(pulse_core::CoreError::RouteDenied) => {
+            return deny_delivery(
+                Some(caller_seat),
+                target,
+                request_id,
+                current.active_generation,
+                rev_epoch,
+                DeliveryRefusalCode::RouteDenied,
+            );
+        }
+        Err(pulse_core::CoreError::Revoked) => {
+            return deny_delivery(
+                Some(caller_seat),
+                target,
+                request_id,
+                current.active_generation,
+                rev_epoch,
+                DeliveryRefusalCode::Revoked,
+            );
+        }
+        Err(_) => {
+            return deny_delivery(
+                Some(caller_seat),
+                target,
+                request_id,
+                current.active_generation,
+                rev_epoch,
+                DeliveryRefusalCode::PolicyUnavailable,
+            );
+        }
+    };
+
+    if binding.execution_class == ExecutionClass::SameUidLead {
+        let target_rec = &meta.seats[usize::from(target_idx)];
+        let target_isolated = meta.principals.iter().any(|p| {
+            p.seat == target_rec.id && p.execution_class.adversarial_isolation()
+        });
+        let caller_contours: BTreeSet<&str> =
+            caller_rec.contours.iter().map(String::as_str).collect();
+        let target_contours: BTreeSet<&str> =
+            target_rec.contours.iter().map(String::as_str).collect();
+        let crosses_contour = caller_contours.is_empty()
+            || target_contours.is_empty()
+            || !target_contours.is_subset(&caller_contours);
+        let restricted_target = target_isolated
+            || crosses_contour
+            || matches!(target_rec.class, SeatClass::Guest | SeatClass::Gateway);
+        if restricted_target {
+            return deny_delivery(
+                Some(caller_seat),
+                target,
+                request_id,
+                current.active_generation,
+                rev_epoch,
+                DeliveryRefusalCode::IsolationRequired,
+            );
+        }
+    }
+
+    DeliveryAuthDecision {
+        schema: SCHEMA_DELIVERY_AUTH.to_string(),
+        caller: Some(caller_seat),
+        target: target.to_string(),
+        request_id: request_id.to_string(),
+        bound_generation: current.active_generation,
+        revocation_epoch: rev_epoch,
+        permitted: true,
+        mode: Some(decision.mode.into()),
+        refusal_code: None,
+    }
+}
+
+/// Adjudicate a route locally against a verified `DirectoryView` via
+/// `pulse_core::routing::check_local_route`.
+pub fn route_from_view(view: &DirectoryView, target: &str) -> Result<LocalRouteOutput, AppError> {
+    let _ = label_from_str(target)?;
+    let caller_is_guest = view.caller.class == SeatClass::Guest;
+    let target_is_self = target == view.caller.seat;
+    let target_matches_gateway = view
+        .gateway
+        .as_ref()
+        .is_some_and(|gw| gw.alias == target && gw.route_mode == ROUTE_MODE_GATEWAY_ONLY);
+    let target_is_supervisor = !caller_is_guest && view.supervisor.as_deref() == Some(target);
+    let peer_opt = view.peers.iter().find(|p| p.seat == target);
+    let target_observed =
+        target_is_self || target_matches_gateway || target_is_supervisor || peer_opt.is_some();
+    let target_messageable = target_matches_gateway
+        || target_is_supervisor
+        || peer_opt.is_some_and(|p| p.can_message);
+
+    let mode = pulse_core::routing::check_local_route(
+        caller_is_guest,
+        target_is_self,
+        target_matches_gateway,
+        target_is_supervisor,
+        target_observed,
+        target_messageable,
+    )
+    .map_err(AppError::from)?;
+
+    Ok(LocalRouteOutput {
+        caller: view.caller.seat.clone(),
+        target: target.to_string(),
+        permitted: true,
+        mode: mode.into(),
+    })
+}
+
+/// Non-authorizing owner diagnostic CLI helper (`authoritative: false`).
+pub fn simulate_route(
+    topology_path: &Path,
+    policy_path: &Path,
+    caller: &str,
+    target: &str,
+) -> Result<SimulateRouteOutput, AppError> {
+    let _ = label_from_str(caller)?;
+    let _ = label_from_str(target)?;
+    let (topology, policy) = load_topology_and_policy(topology_path, policy_path)?;
+    let compiled = build_compiled_policy(&topology, &policy)?;
+
+    let Some(&caller_idx) = compiled.seat_index.get(caller) else {
+        return Err(AppError::CallerUnknown);
+    };
+    let caller_seat = &compiled.seats[usize::from(caller_idx)];
+    let target_idx = if caller_seat.class == SeatClass::Guest {
+        if caller_seat.gateway_alias.as_deref() == Some(target) {
+            caller_seat
+                .gateway_target
+                .as_deref()
+                .and_then(|gw| compiled.seat_index.get(gw).copied())
+                .unwrap_or(NO_SEAT)
+        } else {
+            NO_SEAT
+        }
+    } else {
+        compiled.seat_index.get(target).copied().unwrap_or(NO_SEAT)
+    };
+
+    match pulse_core::routing::check_route(&compiled.graph, caller_idx, target_idx) {
+        Ok(dec) => Ok(SimulateRouteOutput {
+            authoritative: false,
+            caller: caller.to_string(),
+            target: target.to_string(),
+            permitted: true,
+            mode: Some(dec.mode.into()),
+            refusal_code: None,
+        }),
+        Err(err) => Ok(SimulateRouteOutput {
+            authoritative: false,
+            caller: caller.to_string(),
+            target: target.to_string(),
+            permitted: false,
+            mode: None,
+            refusal_code: Some(AppError::from(err).code().to_string()),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{GatewayBinding, GrantEntry, TopologySeat};
+
+    #[test]
+    fn multi_uid_delivery_auth_unit_check() -> Result<(), Box<dyn std::error::Error>> {
+        let base = std::fs::canonicalize(std::env::temp_dir())?;
+        let dir = base.join(format!("pulse-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+
+        let topo = TopologyExport {
+            schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
+            generation: 1,
+            seats: vec![
+                TopologySeat {
+                    id: "seat-root".to_string(),
+                    supervisor: None,
+                    class: SeatClass::Operator,
+                },
+                TopologySeat {
+                    id: "seat-alpha".to_string(),
+                    supervisor: Some("seat-root".to_string()),
+                    class: SeatClass::Lead,
+                },
+                TopologySeat {
+                    id: "seat-gw".to_string(),
+                    supervisor: Some("seat-root".to_string()),
+                    class: SeatClass::Gateway,
+                },
+                TopologySeat {
+                    id: "seat-guest".to_string(),
+                    supervisor: Some("seat-root".to_string()),
+                    class: SeatClass::Guest,
+                },
+            ],
+        };
+        let mut contours = BTreeMap::new();
+        contours.insert(
+            "contour-core".to_string(),
+            vec![
+                "seat-root".to_string(),
+                "seat-alpha".to_string(),
+                "seat-gw".to_string(),
+            ],
+        );
+        contours.insert("contour-guest".to_string(), vec!["seat-guest".to_string()]);
+        let policy = PulsePolicy {
+            schema: SCHEMA_PULSE_POLICY.to_string(),
+            policy_generation: 1,
+            revoked: vec![],
+            contours,
+            domains: BTreeMap::new(),
+            tools: BTreeMap::new(),
+            grants: vec![
+                GrantEntry {
+                    from: "seat-alpha".to_string(),
+                    to: "seat-root".to_string(),
+                    observe: true,
+                    message: true,
+                },
+                GrantEntry {
+                    from: "seat-gw".to_string(),
+                    to: "seat-root".to_string(),
+                    observe: true,
+                    message: true,
+                },
+                GrantEntry {
+                    from: "seat-guest".to_string(),
+                    to: "seat-gw".to_string(),
+                    observe: true,
+                    message: true,
+                },
+            ],
+            gateways: vec![GatewayBinding {
+                guest: "seat-guest".to_string(),
+                gateway: "seat-gw".to_string(),
+                alias: "gw-public".to_string(),
+            }],
+            principals: vec![
+                PrincipalBinding {
+                    uid: 5001,
+                    seat: "seat-root".to_string(),
+                    execution_class: ExecutionClass::Owner,
+                },
+                PrincipalBinding {
+                    uid: 5002,
+                    seat: "seat-alpha".to_string(),
+                    execution_class: ExecutionClass::IsolatedWorker,
+                },
+                PrincipalBinding {
+                    uid: 5003,
+                    seat: "seat-gw".to_string(),
+                    execution_class: ExecutionClass::IsolatedWorker,
+                },
+                PrincipalBinding {
+                    uid: 5004,
+                    seat: "seat-guest".to_string(),
+                    execution_class: ExecutionClass::Guest,
+                },
+            ],
+        };
+
+        let topo_path = dir.join("topology.json");
+        let pol_path = dir.join("policy.toml");
+        let store_path = dir.join("store");
+        std::fs::write(&topo_path, serde_json::to_vec_pretty(&topo)?)?;
+        std::fs::write(&pol_path, toml::to_string_pretty(&policy)?)?;
+        std::fs::set_permissions(&pol_path, std::fs::Permissions::from_mode(0o600))?;
+
+        let summary = compile_store(&topo_path, &pol_path, &store_path)?;
+        assert_eq!(summary.active_generation, 1);
+
+        let guest_ok = authorize_delivery_for_peer(
+            &store_path,
+            VerifiedPeerUid::from_test_uid(5004),
+            "gw-public",
+            "req-1",
+        );
+        assert!(guest_ok.permitted);
+        assert_eq!(
+            guest_ok.mode,
+            Some(crate::schema::WireRouteMode::GatewayOnly)
+        );
+
+        let guest_internal_probe = authorize_delivery_for_peer(
+            &store_path,
+            VerifiedPeerUid::from_test_uid(5004),
+            "seat-gw",
+            "req-2",
+        );
+        assert!(!guest_internal_probe.permitted);
+        assert_eq!(
+            guest_internal_probe.refusal_code,
+            Some(DeliveryRefusalCode::AccessDenied)
+        );
+
+        let unknown = authorize_delivery_for_peer(
+            &store_path,
+            VerifiedPeerUid::from_test_uid(9999),
+            "seat-root",
+            "req-3",
+        );
+        assert!(!unknown.permitted);
+        assert_eq!(
+            unknown.refusal_code,
+            Some(DeliveryRefusalCode::CallerUnknown)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}
