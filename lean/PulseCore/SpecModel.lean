@@ -16,7 +16,7 @@ instance : Inhabited types.LabelBuf :=
 
 abbrev Verdict (α : Type) := Except types.CoreError α
 
-abbrev arrGet {α : Type} [Inhabited α] {n : Usize} (a : Array α n) (i : Nat) : α :=
+def arrGet {α : Type} [Inhabited α] {n : Usize} (a : Array α n) (i : Nat) : α :=
   a.val[i]!
 
 def pack {ty : UScalarTy} (n : Nat) : UScalar ty :=
@@ -110,7 +110,7 @@ theorem arrGet_repeat {α : Type} [Inhabited α] {n : Usize} (x : α)
 
 theorem arr_eq_of_arrGet {α : Type} [Inhabited α] {n : Usize} (a b : Array α n)
     (h : ∀ j, j < n.val → arrGet a j = arrGet b j) : a = b := by
-  apply Array.ext
+  apply Aeneas.Std.Array.ext
   apply List.ext_getElem (by rw [a.property, b.property])
   intro j hja hjb
   have hj : j < n.val := by rw [← a.property]; exact hja
@@ -174,8 +174,14 @@ theorem bitAt_ge_64 {m : Std.U64} {i : Nat} (hi : 64 ≤ i) : bitAt m i = false 
       UScalarTy.U64_numBits_eq]
     have h1 : (1#u64).bv.getLsbD (i - k) = decide (i - k = 0) := bitAt_one (i - k)
     rw [h1]
-    by_cases hi : i < 64 <;> by_cases hik : i < k <;> by_cases heq : i = k <;>
-      simp_all <;> omega
+    by_cases hi : i < 64
+    · by_cases heq : i = k
+      · subst heq; simp [hi]
+      · by_cases hik : i < k
+        · simp [hi, hik, heq]
+        · have hsub : i - k ≠ 0 := by omega
+          simp [hi, hik, heq, hsub]
+    · simp [hi]
   · simp only [hk, ↓reduceIte, bitAt_zero]
     symm
     simp only [decide_eq_false_iff_not]
@@ -196,7 +202,8 @@ theorem bitAt_ge_64 {m : Std.U64} {i : Nat} (hi : 64 ≤ i) : bitAt m i = false 
         have hpos : 0 < 2 ^ n := Nat.two_pow_pos n
         omega
       have hval : (UScalar.mk (ty := .U64) (BitVec.ofNat 64 (2 ^ n - 1))).val = 2 ^ n - 1 := by
-        simp only [UScalar.val, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt]
+        change (BitVec.ofNat 64 (2 ^ n - 1)).toNat = 2 ^ n - 1
+        rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt]
       rw [hval, Nat.testBit_two_pow_sub_one]
       by_cases hi : i < n <;> simp [hi] <;> omega
 
@@ -263,7 +270,7 @@ theorem checkCallerSpec_ok_iff (g : types.PolicyGraph) (caller : Std.U8) :
   · simp [hsc]; omega
   · simp only [hsc, ↓reduceIte]
     by_cases hcu : caller.val ≥ g.seat_count.val
-    · simp [hcu]; omega
+    · simp [hcu]
     · simp only [hcu, ↓reduceIte]
       cases hrev : bitAt g.revoked_mask caller.val <;> simp <;> omega
 
@@ -323,40 +330,40 @@ theorem eq_of_pairwise_lt_mem_iff :
       (∀ x, x ∈ l1 ↔ x ∈ l2) →
       l1 = l2
   | [], [], _, _, _ => rfl
-  | [], b :: bs, _, _, hmem => by
+  | [], b :: ys, _, _, hmem => by
     have hb : b ∈ ([] : List Nat) := (hmem b).mpr (by simp)
     simp at hb
-  | a :: as, [], _, _, hmem => by
+  | a :: xs, [], _, _, hmem => by
     have ha : a ∈ ([] : List Nat) := (hmem a).mp (by simp)
     simp at ha
-  | a :: as, b :: bs, hp1, hp2, hmem => by
+  | a :: xs, b :: ys, hp1, hp2, hmem => by
     rw [List.pairwise_cons] at hp1 hp2
     have hab : b ≤ a := by
-      have ha2 : a ∈ b :: bs := (hmem a).mp (by simp)
+      have ha2 : a ∈ b :: ys := (hmem a).mp (by simp)
       simp only [List.mem_cons] at ha2
-      rcases ha2 with rfl | hmem_bs
+      rcases ha2 with rfl | hmem_ys
       · exact Nat.le_refl _
-      · exact Nat.le_of_lt (hp2.1 a hmem_bs)
+      · exact Nat.le_of_lt (hp2.1 a hmem_ys)
     have hba : a ≤ b := by
-      have hb1 : b ∈ a :: as := (hmem b).mpr (by simp)
+      have hb1 : b ∈ a :: xs := (hmem b).mpr (by simp)
       simp only [List.mem_cons] at hb1
-      rcases hb1 with rfl | hmem_as
+      rcases hb1 with rfl | hmem_xs
       · exact Nat.le_refl _
-      · exact Nat.le_of_lt (hp1.1 b hmem_as)
+      · exact Nat.le_of_lt (hp1.1 b hmem_xs)
     have heq : a = b := Nat.le_antisymm hba hab
     subst heq
     congr 1
-    apply eq_of_pairwise_lt_mem_iff as bs hp1.2 hp2.2
+    apply eq_of_pairwise_lt_mem_iff xs ys hp1.2 hp2.2
     intro x
     constructor
     · intro hx
       have hne : x ≠ a := Nat.ne_of_gt (hp1.1 x hx)
-      have hx2 : x ∈ a :: bs := (hmem x).mp (List.mem_cons_of_mem a hx)
+      have hx2 : x ∈ a :: ys := (hmem x).mp (List.mem_cons_of_mem a hx)
       simp only [List.mem_cons] at hx2
       exact hx2.resolve_left hne
     · intro hx
       have hne : x ≠ a := Nat.ne_of_gt (hp2.1 x hx)
-      have hx1 : x ∈ a :: as := (hmem x).mpr (List.mem_cons_of_mem a hx)
+      have hx1 : x ∈ a :: xs := (hmem x).mpr (List.mem_cons_of_mem a hx)
       simp only [List.mem_cons] at hx1
       exact hx1.resolve_left hne
 
@@ -406,13 +413,13 @@ private theorem collectPeersSpec_inv (peer_mask : Std.U64) :
        vc.val = pref.length ∧
        gc.val = min pref.length 6 ∧
        (∀ k, k < 6 →
-         if hk : k < gc.val then (arrGet gp k).val = pref[k]!
+         if _hk : k < gc.val then (arrGet gp k).val = pref[k]!
          else arrGet gp k = types.NO_SEAT)) →
       let (gp', vc', gc') := collectPeersSpec peer_mask gp vc gc i
       vc'.val = (maskBits peer_mask).length ∧
       gc'.val = min (maskBits peer_mask).length 6 ∧
       (∀ k, k < 6 →
-        if hk : k < gc'.val then (arrGet gp' k).val = (maskBits peer_mask)[k]!
+        if _hk : k < gc'.val then (arrGet gp' k).val = (maskBits peer_mask)[k]!
         else arrGet gp' k = types.NO_SEAT) := by
   intro rem
   induction rem with
@@ -529,7 +536,7 @@ theorem collectPeersSpec_props (peer_mask : Std.U64) :
     vc.val = popcount64 peer_mask ∧
     gc.val = min (popcount64 peer_mask) 6 ∧
     (∀ k, k < 6 →
-      if hk : k < gc.val then (arrGet gp k).val = (maskBits peer_mask)[k]!
+      if _hk : k < gc.val then (arrGet gp k).val = (maskBits peer_mask)[k]!
       else arrGet gp k = types.NO_SEAT) := by
   have h := collectPeersSpec_inv peer_mask 64 0 (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 rfl
   apply h
@@ -666,10 +673,11 @@ theorem parentPow_lt (n : Nat) (sup : Array Std.U8 64#usize) (k i j : Nat)
     | none => rw [hm] at h; cases h
     | some x =>
       rw [hm] at h
-      split at h
-      · cases h
-      · rename_i hok
-        cases h
+      dsimp only at h
+      by_cases hbad : parentAt sup x = 255 ∨ parentAt sup x ≥ n
+      · rw [if_pos hbad] at h; cases h
+      · rw [if_neg hbad] at h
+        simp only [Option.some.injEq] at h
         omega
 
 theorem pigeonhole_nat (n : Nat) :
@@ -748,7 +756,7 @@ theorem wellFormedAcyclic_iff_terminates (n : Nat) (sup : Array Std.U8 64#usize)
     have hb := hf_eq b hbn
     have hcyc : parentPow n sup (b - a) (f a) = some (f a) := by
       have hadd := parentPow_add n sup i a (b - a) (f a) ha.1
-      rw [Nat.add_sub_of_le (Nat.le_of_lt hab), hb.1, hfab] at hadd
+      rw [Nat.add_sub_of_le (Nat.le_of_lt hab), hb.1, ← hfab] at hadd
       exact hadd.symm
     exact hacyc (f a) ha.2 (b - a) (by omega) hcyc
   · rintro ⟨hwf, hterm⟩
@@ -1022,12 +1030,10 @@ theorem supTwoRootForest_acyclic : WellFormedAcyclic 4 supTwoRootForest := by
       parentAt supTwoRootForest i =
         if i = 2 then 0 else if i = 3 then 1 else 255 := by
     intro i hi
-    unfold parentAt supTwoRootForest
-    have hlen : i < (Array.from (List.ofFn fun i : Fin 64 =>
-        if i.val = 2 then 0#u8 else if i.val = 3 then 1#u8 else types.NO_SEAT) (by simp)).val.length := by
-      simp [hi]
-    rw [arrGet_eq_getElem _ i hlen]
-    simp only [Array.from_val, List.getElem_ofFn]
+    unfold parentAt
+    have hlen : i < supTwoRootForest.val.length := by simp [supTwoRootForest, hi]
+    rw [arrGet_eq_getElem supTwoRootForest i hlen]
+    simp only [supTwoRootForest, Array.from_val, List.getElem_ofFn]
     split_ifs <;> simp
   have hdec : ∀ k i j, i < 4 → parentPow 4 supTwoRootForest k i = some j → j + k ≤ i := by
     intro k
@@ -1043,6 +1049,7 @@ theorem supTwoRootForest_acyclic : WellFormedAcyclic 4 supTwoRootForest := by
       | none => rw [hm] at h; cases h
       | some x =>
         rw [hm] at h
+        dsimp only at h
         have hxm := ih i x hi hm
         have hpx := hat x (by omega)
         by_cases hx2 : x = 2
@@ -1051,7 +1058,7 @@ theorem supTwoRootForest_acyclic : WellFormedAcyclic 4 supTwoRootForest := by
           simp at h
           omega
         · by_cases hx3 : x = 3
-          · simp [hx2, hx3] at hpx
+          · simp [hx3] at hpx
             rw [hpx] at h
             simp at h
             omega
@@ -1069,12 +1076,10 @@ theorem supTwoRootForest_acyclic : WellFormedAcyclic 4 supTwoRootForest := by
 theorem supChain64_acyclic : WellFormedAcyclic 64 supChain64 := by
   have hat : ∀ i, i < 64 → parentAt supChain64 i = if i = 0 then 255 else i - 1 := by
     intro i hi
-    unfold parentAt supChain64
-    have hlen : i < (Array.from (List.ofFn fun i : Fin 64 =>
-        if i.val = 0 then types.NO_SEAT else pack (ty := .U8) (i.val - 1)) (by simp)).val.length := by
-      simp [hi]
-    rw [arrGet_eq_getElem _ i hlen]
-    simp only [Array.from_val, List.getElem_ofFn]
+    unfold parentAt
+    have hlen : i < supChain64.val.length := by simp [supChain64, hi]
+    rw [arrGet_eq_getElem supChain64 i hlen]
+    simp only [supChain64, Array.from_val, List.getElem_ofFn]
     split_ifs with h0
     · simp
     · exact pack_u8_val (by omega)
@@ -1092,6 +1097,7 @@ theorem supChain64_acyclic : WellFormedAcyclic 64 supChain64 := by
       | none => rw [hm] at h; cases h
       | some x =>
         rw [hm] at h
+        dsimp only at h
         have hxm := ih i x hi hm
         have hxlt : x < 64 := by omega
         have hpx := hat x hxlt
@@ -1185,15 +1191,15 @@ theorem labelSliceOk_iff (a : Array Std.U8 64#usize) (len : Nat) :
   | zero =>
     intro i prevDot hi
     have hge : ¬ i < len := by omega
-    unfold labelSliceOk
-    simp only [hge, ↓reduceDIte, true_iff]
+    rw [labelSliceOk, dif_neg hge]
+    simp only [true_iff]
     refine ⟨by intro k _ _; omega, by intro _ _; omega, by intro k _ _; omega⟩
   | succ r ih =>
     intro i prevDot hi
     have hilt : i < len := by omega
-    unfold labelSliceOk
-    simp only [hilt, ↓reduceDIte, Bool.and_eq_true, Bool.not_eq_true',
-      Bool.and_eq_false_iff, decide_eq_false_iff_not, decide_eq_true_eq]
+    rw [labelSliceOk, dif_pos hilt]
+    simp only [Bool.and_eq_true, Bool.not_eq_true',
+      Bool.and_eq_false_iff, decide_eq_false_iff_not]
     have htail := ih (i + 1) (decide ((arrGet a i).val = 46)) (by omega)
     rw [htail]
     constructor
@@ -1211,7 +1217,7 @@ theorem labelSliceOk_iff (a : Array Std.U8 64#usize) (len : Nat) :
         by_cases hkeq : k = i
         · subst hkeq
           rintro ⟨hd1, hd2⟩
-          exact hnext (by simp [hd1]) hkl hd2
+          exact hnext (decide_eq_true hd1) hkl hd2
         · exact hadj k (by omega) hkl
     · rintro ⟨hbytes, hpd, hadj⟩
       refine ⟨⟨hbytes i (Nat.le_refl i) hilt, ?_⟩, ?_, ?_, ?_⟩
@@ -1238,7 +1244,7 @@ theorem validateLabelBool_iff_valid (label : types.LabelBuf) :
     exact ⟨h1, h64, h0, fun i hi => hbytes i (Nat.zero_le i) hi,
       fun i hi => hadj i (Nat.zero_le i) hi⟩
   · rintro ⟨h1, h64, h0, hbytes, hadj⟩
-    exact ⟨⟨⟨h1, h64⟩, h0⟩, fun k _ hk => hbytes k hk, fun hf => by cases hf,
+    exact ⟨⟨⟨h1, h64⟩, h0⟩, fun k _ hk => hbytes k hk, (fun hf => by cases hf),
       fun k _ hk => hadj k hk⟩
 
 theorem isLabelByte_safe (b : Nat) (h : isLabelByte b = true) :
@@ -1414,26 +1420,25 @@ private theorem copyFromList_arrGet (start : Nat) (src : List Std.U8)
       pack_usize_val (by omega)
     by_cases hgt : start + (i + 1) ≤ j ∧ j < start + src.length
     · have hge : start + i ≤ j ∧ j < start + src.length := by omega
-      simp only [hgt, hge, ↓reduceDIte]
-    · simp only [hgt, ↓reduceDIte]
+      rw [dif_pos hgt, dif_pos hge]
+    · rw [dif_neg hgt]
       by_cases heq : j = start + i
       · subst heq
         have hge : start + i ≤ start + i ∧ start + i < start + src.length := by omega
-        simp only [hge, ↓reduceDIte]
+        rw [dif_pos hge]
         have hset := arrGet_set_eq a (pack (start + i)) (src[i]'hilt) (by simp [hp]; omega)
         rw [hp] at hset
         rw [hset]
         congr 1
         omega
       · have hno : ¬ (start + i ≤ j ∧ j < start + src.length) := by omega
-        simp only [hno, ↓reduceDIte]
+        rw [dif_neg hno]
         exact arrGet_set_ne a (pack (start + i)) j (src[i]'hilt) (by rw [hp]; exact heq)
 
 theorem copyFromList_take (a : Array Std.U8 1024#usize) (bs src : List Std.U8)
     (htake : a.val.take bs.length = bs) (hfit : bs.length + src.length ≤ 1024) :
     (copyFromList a bs.length src 0).val.take (bs.length + src.length) = bs ++ src := by
-  have hlenA : (copyFromList a bs.length src 0).val.length = 1024 := by
-    simpa using (copyFromList a bs.length src 0).property
+  have hlenA : (copyFromList a bs.length src 0).val.length = 1024 := by simp
   have hlenL : ((copyFromList a bs.length src 0).val.take (bs.length + src.length)).length =
       (bs ++ src).length := by
     rw [List.length_take, hlenA, List.length_append]
@@ -1449,9 +1454,10 @@ theorem copyFromList_take (a : Array Std.U8 1024#usize) (bs src : List Std.U8)
   rw [copyFromList_arrGet bs.length src hfit src.length 0 a (by omega) j hj1024]
   by_cases hlt : j < bs.length
   · have hno : ¬ (bs.length + 0 ≤ j ∧ j < bs.length + src.length) := by omega
-    simp only [hno, ↓reduceDIte]
+    rw [dif_neg hno]
     rw [List.getElem_append_left hlt]
-    have hja : j < a.val.length := by have ha := a.property; simp at ha; omega
+    have ha : a.val.length = 1024 := by simp
+    have hja : j < a.val.length := by omega
     rw [arrGet_eq_getElem a j hja]
     have hjtake : j < (a.val.take bs.length).length := by rw [htake]; exact hlt
     have heq := List.getElem_take (xs := a.val) (j := bs.length) (i := j) (h := hjtake)
@@ -1459,7 +1465,7 @@ theorem copyFromList_take (a : Array Std.U8 1024#usize) (bs src : List Std.U8)
     simp only [htake]
   · have hge : bs.length + 0 ≤ j ∧ j < bs.length + src.length := by
       rw [List.length_append] at hj2; omega
-    simp only [hge, ↓reduceDIte]
+    rw [dif_pos hge]
     rw [List.getElem_append_right (by omega)]
 
 def BufMatches (out : types.RenderedGuide) (bs : List Std.U8) (pc : Std.U8) : Prop :=
@@ -1583,7 +1589,7 @@ theorem bufMatches_pushPrefix12 {out : types.RenderedGuide} {bs : List Std.U8} {
   unfold pushPrefix12Spec
   have hcond : out.len.val + 12 ≤ 1024 := by omega
   simp only [hcond, ↓reduceIte]
-  have h12 : src.val.length = 12 := by simpa using src.property
+  have h12 : src.val.length = 12 := by simp
   refine ⟨?_, ?_, hpc, ?_⟩
   · rw [pack_u16_val (by omega), hlen, List.length_append, h12]
   · rw [List.length_append, h12]; exact hfit
@@ -1607,8 +1613,7 @@ theorem bufMatches_pushMoreSuffix {out : types.RenderedGuide} {bs : List Std.U8}
 theorem labelBytes_length {lb : types.LabelBuf} (h64 : lb.len.val ≤ 64) :
     (labelBytes lb).length = lb.len.val := by
   unfold labelBytes
-  have h := lb.bytes.property
-  simp at h
+  have h : lb.bytes.val.length = 64 := by simp
   rw [List.length_take, h]
   omega
 
@@ -1619,7 +1624,7 @@ theorem bufMatches_pushLabel {out : types.RenderedGuide} {bs : List Std.U8} {pc 
   obtain ⟨hlen, _, hpc, htake⟩ := hm
   unfold pushLabelSpec
   have hcond : lb.len.val ≤ 64 ∧ out.len.val + lb.len.val ≤ 1024 := ⟨h64, by omega⟩
-  simp only [hcond, ↓reduceIte]
+  rw [if_pos hcond]
   have hlbl := labelBytes_length h64
   refine ⟨?_, ?_, hpc, ?_⟩
   · rw [pack_u16_val (by omega), hlen, List.length_append, hlbl]
@@ -1642,15 +1647,16 @@ theorem peerListBytesAux_length (peerLabels : Array types.LabelBuf 6#usize) (lim
   | succ r ih =>
     intro i hi hlen
     have hilt : i < limit := by omega
-    unfold peerListBytesAux
+    conv_lhs => unfold peerListBytesAux
     simp only [hilt, ↓reduceDIte, List.length_append]
     have hlbl : (labelBytes (arrGet peerLabels i)).length ≤ 64 := by
       rw [labelBytes_length (hlen i (Nat.le_refl i) hilt)]
       exact hlen i (Nat.le_refl i) hilt
     have htail := ih (i + 1) (by omega) (fun k hik hkl => hlen k (by omega) hkl)
     by_cases hi0 : i = 0
-    · simp only [hi0, Nat.lt_irrefl, ↓reduceIte, List.length_nil]
-      simp only [Nat.add_eq_zero_iff, one_ne_zero, and_false, ↓reduceIte] at htail
+    · subst hi0
+      simp only [Nat.lt_irrefl, ↓reduceIte, List.length_nil]
+      simp only [Nat.zero_add, one_ne_zero, ↓reduceIte] at htail
       omega
     · have hipos : i > 0 := by omega
       simp only [hipos, hi0, ↓reduceIte, List.length_cons, List.length_nil]
@@ -1678,29 +1684,36 @@ theorem bufMatches_pushPeerListAux (peerLabels : Array types.LabelBuf 6#usize) (
   | succ r ih =>
     intro i out bs hi hlen hm hfit
     have hilt : i < limit := by omega
-    unfold pushPeerListSpec
-    simp only [hilt, ↓reduceDIte]
+    conv_lhs => unfold pushPeerListSpec
+    rw [dif_pos hilt]
     have haux : peerListBytesAux peerLabels i limit =
         (if i > 0 then [44#u8, 32#u8] else []) ++ labelBytes (arrGet peerLabels i) ++
           peerListBytesAux peerLabels (i + 1) limit := by
-      unfold peerListBytesAux
-      simp only [hilt, ↓reduceDIte]
+      conv_lhs => unfold peerListBytesAux
+      rw [dif_pos hilt]
     rw [haux] at hfit ⊢
     simp only [List.length_append] at hfit
     have hlb64 := hlen i (Nat.le_refl i) hilt
     have hlbl := labelBytes_length hlb64
+    rw [hlbl] at hfit
     by_cases hipos : i > 0
-    · simp only [hipos, ↓reduceIte] at hfit ⊢
-      have hm1 := bufMatches_pushByte 44#u8 hm (by simp at hfit; omega)
-      have hm2 := bufMatches_pushByte 32#u8 hm1 (by simp at hfit; omega)
-      have hm3 := bufMatches_pushLabel (arrGet peerLabels i) hlb64 hm2 (by simp at hfit; omega)
+    · simp only [hipos, ↓reduceIte, List.length_cons, List.length_nil] at hfit
+      simp only [hipos, ↓reduceIte]
+      have hm1 := bufMatches_pushByte 44#u8 hm (by omega)
+      have hm2 := bufMatches_pushByte 32#u8 hm1
+        (by simp only [List.length_append, List.length_singleton]; omega)
+      have hm3 := bufMatches_pushLabel (arrGet peerLabels i) hlb64 hm2
+        (by simp only [List.length_append, List.length_singleton]; omega)
       have htail := ih (i + 1) _ _ (by omega)
-        (fun k hik hkl => hlen k (by omega) hkl) hm3 (by simp [hlbl] at hfit ⊢; omega)
+        (fun k hik hkl => hlen k (by omega) hkl) hm3
+        (by simp only [List.length_append, List.length_singleton, hlbl]; omega)
       simpa [List.append_assoc] using htail
-    · simp only [hipos, ↓reduceIte, List.nil_append] at hfit ⊢
+    · simp only [hipos, ↓reduceIte, List.length_nil] at hfit
+      simp only [hipos, ↓reduceIte, List.nil_append]
       have hm1 := bufMatches_pushLabel (arrGet peerLabels i) hlb64 hm (by omega)
       have htail := ih (i + 1) _ _ (by omega)
-        (fun k hik hkl => hlen k (by omega) hkl) hm1 (by simp [hlbl] at hfit ⊢; omega)
+        (fun k hik hkl => hlen k (by omega) hkl) hm1
+        (by simp only [List.length_append, hlbl]; omega)
       simpa [List.append_assoc] using htail
 
 theorem renderGuideBlockSpec_ok_props (view : types.ProjectedView)
@@ -1780,13 +1793,13 @@ theorem renderGuideBlockSpec_ok_props (view : types.ProjectedView)
     · have hel64 : escalationLabel.len.val ≤ 64 := (hescValid hh).2.1
       have helLen := labelBytes_length hel64
       simp only [out5, withEscBs, hh, ↓reduceIte]
-      cases hcg : view.caller_is_guest
-      · simp only [hcg, Bool.false_eq_true, ↓reduceIte]
+      cases view.caller_is_guest
+      · simp only [Bool.false_eq_true, ↓reduceIte]
         have ha := bufMatches_pushPrefix12 render.PREFIX_SUPERVISOR hm4' (by omega)
         rw [prefix_supervisor_val] at ha
         have hb := bufMatches_pushLabel escalationLabel hel64 ha (by simp [prefixSupervisorList]; omega)
         exact bufMatches_pushByte 10#u8 hb (by simp [prefixSupervisorList, helLen]; omega)
-      · simp only [hcg, ↓reduceIte]
+      · simp only [↓reduceIte]
         have ha := bufMatches_pushPrefix12 render.PREFIX_GATEWAY hm4' (by omega)
         rw [prefix_gateway_val] at ha
         have hb := bufMatches_pushLabel escalationLabel hel64 ha (by simp [prefixGatewayList]; omega)
@@ -1801,13 +1814,29 @@ theorem renderGuideBlockSpec_ok_props (view : types.ProjectedView)
       cases view.caller_is_guest <;> simp [prefixGatewayList, prefixSupervisorList, helLen] <;> omega
     · have hhf : hescVal = false := Bool.eq_false_iff.mpr hh
       simp only [withEscBs, hhf, Bool.false_eq_true, ↓reduceIte]; omega
-  unfold renderGuideBlockSpec
-  rw [hvalid]
-  cases hcg : view.caller_is_guest
-  · simp only [hcg, Bool.false_eq_true, ↓reduceIte]
+  by_cases hcg : view.caller_is_guest = true
+  · have hpc0 : view.guide_peer_count = 0#u8 := by
+      by_contra hne
+      have hbn : (view.guide_peer_count != 0#u8) = true := bne_iff_ne.mpr hne
+      simp [hcg, hbn] at hgbad
+    refine ⟨out5, ?_, ?_, ?_, ?_, ?_⟩
+    · unfold renderGuideBlockSpec
+      rw [hvalid]
+      dsimp only
+      exact if_pos hcg
+    · have hgt : guideTemplateBytes view callerLabel escalationLabel peerLabels = withEscBs := by
+        unfold guideTemplateBytes
+        dsimp only
+        exact if_pos hcg
+      rw [hgt]
+      exact hm5
+    · have hl := hm5.1; omega
+    · rw [hm5.2.2.1]; omega
+    · intro _
+      exact ⟨by have hl := hm5.1; omega, by rw [hm5.2.2.1, hpc0]⟩
+  · have hcgf : view.caller_is_guest = false := Bool.eq_false_iff.mpr hcg
     by_cases hpos : view.guide_peer_count.val > 0
-    · simp only [hpos, ↓reduceIte]
-      have hmin : min view.guide_peer_count.val 6 = view.guide_peer_count.val := by omega
+    · have hmin : min view.guide_peer_count.val 6 = view.guide_peer_count.val := by omega
       have h6 := bufMatches_pushPrefix12 render.PREFIX_PEERS hm5 (by omega)
       rw [prefix_peers_val] at h6
       have hplLen : (peerListBytes peerLabels view.guide_peer_count.val).length ≤ 394 := by
@@ -1815,61 +1844,87 @@ theorem renderGuideBlockSpec_ok_props (view : types.ProjectedView)
         rw [hmin]
         have h := peerListBytesAux_length peerLabels view.guide_peer_count.val
           view.guide_peer_count.val 0 (by omega)
-          (fun k _ hk => (hpeersValid hcg k hk).2.1)
+          (fun k _ hk => (hpeersValid hcgf k hk).2.1)
         simp only [↓reduceIte] at h
         omega
+      have hplAuxLen : (peerListBytesAux peerLabels 0 (min view.guide_peer_count.val 6)).length ≤ 394 := by
+        simpa [peerListBytes] using hplLen
+      have hp12 : prefixPeersList.length = 12 := by decide
       have h7 := bufMatches_pushPeerListAux peerLabels (min view.guide_peer_count.val 6)
         view.guide_peer_count (min view.guide_peer_count.val 6) 0 _ _ (by omega)
-        (fun k _ hk => (hpeersValid hcg k (by omega)).2.1) h6
-        (by
-          have hp12 : prefixPeersList.length = 12 := by decide
-          simp only [List.length_append, hp12]
-          unfold peerListBytes at hplLen
-          omega)
+        (fun k _ hk => (hpeersValid hcgf k (by omega)).2.1) h6
+        (by simp only [List.length_append, hp12]; omega)
       have h7len : (withEscBs ++ prefixPeersList ++
-          peerListBytes peerLabels view.guide_peer_count.val).length ≤ 582 := by
-        have hp12 : prefixPeersList.length = 12 := by decide
+          peerListBytesAux peerLabels 0 (min view.guide_peer_count.val 6)).length ≤ 582 := by
         simp only [List.length_append, hp12]
         omega
-      cases htr : view.peers_truncated
-      · simp only [htr, Bool.false_eq_true, ↓reduceIte]
-        have h8 := bufMatches_pushByte 10#u8 h7 (by unfold peerListBytes at h7len; omega)
-        refine ⟨_, rfl, ?_, ?_, by omega, fun hf => by cases hf⟩
-        · simpa [guideTemplateBytes, hescVal, baseBs, withEscBs, hcg, hpos, htr, peerListBytes] using h8
-        · have hl := h8.1
-          rw [hl, List.length_append, List.length_singleton]
-          unfold peerListBytes at h7len
-          omega
-      · simp only [htr, ↓reduceIte]
-        have h8a := bufMatches_pushMoreSuffix h7 (by unfold peerListBytes at h7len; omega)
+      by_cases htr : view.peers_truncated = true
+      · have hs7 : suffixMoreList.length = 7 := by decide
+        have h8a := bufMatches_pushMoreSuffix h7 (by omega)
         have h8b := bufMatches_pushByte 10#u8 h8a
-          (by
-            have hs7 : suffixMoreList.length = 7 := by decide
-            simp only [List.length_append, hs7]
-            unfold peerListBytes at h7len
-            omega)
-        refine ⟨_, rfl, ?_, ?_, by omega, fun hf => by cases hf⟩
-        · simpa [guideTemplateBytes, hescVal, baseBs, withEscBs, hcg, hpos, htr, peerListBytes] using h8b
+          (by simp only [List.length_append, hs7]; omega)
+        let outFinal := pushByteSpec
+          (pushMoreSuffixSpec
+            (pushPeerListSpec (pushPrefix12Spec out5 render.PREFIX_PEERS) peerLabels
+              (min view.guide_peer_count.val 6) 0))
+          10#u8
+        refine ⟨outFinal, ?_, ?_, ?_, ?_, fun hf => absurd hf hcg⟩
+        · unfold renderGuideBlockSpec
+          rw [hvalid]
+          dsimp only
+          rw [if_neg hcg, if_pos hpos, if_pos htr]
+        · have hgt : guideTemplateBytes view callerLabel escalationLabel peerLabels =
+              withEscBs ++ prefixPeersList ++
+                peerListBytesAux peerLabels 0 (min view.guide_peer_count.val 6) ++
+                suffixMoreList ++ [10#u8] := by
+            unfold guideTemplateBytes
+            dsimp only
+            rw [if_neg hcg, if_pos hpos, if_pos htr]
+            rfl
+          rw [hgt]
+          exact h8b
         · have hl := h8b.1
-          have hs7 : suffixMoreList.length = 7 := by decide
-          rw [hl]
-          simp only [List.length_append, List.length_singleton, hs7]
-          unfold peerListBytes at h7len
+          change outFinal.len.val = _ at hl
+          rw [hl, List.length_append, List.length_singleton, List.length_append, hs7]
           omega
-    · simp only [hpos, ↓reduceIte]
-      refine ⟨out5, rfl, ?_, ?_, by omega, fun hf => by cases hf⟩
-      · simpa [guideTemplateBytes, hescVal, baseBs, withEscBs, hcg, hpos] using hm5
+        · rw [h8b.2.2.1]; omega
+      · have h8 := bufMatches_pushByte 10#u8 h7 (by omega)
+        let outFinal := pushByteSpec
+          (pushPeerListSpec (pushPrefix12Spec out5 render.PREFIX_PEERS) peerLabels
+            (min view.guide_peer_count.val 6) 0)
+          10#u8
+        refine ⟨outFinal, ?_, ?_, ?_, ?_, fun hf => absurd hf hcg⟩
+        · unfold renderGuideBlockSpec
+          rw [hvalid]
+          dsimp only
+          rw [if_neg hcg, if_pos hpos, if_neg htr]
+        · have hgt : guideTemplateBytes view callerLabel escalationLabel peerLabels =
+              withEscBs ++ prefixPeersList ++
+                peerListBytesAux peerLabels 0 (min view.guide_peer_count.val 6) ++ [10#u8] := by
+            unfold guideTemplateBytes
+            dsimp only
+            rw [if_neg hcg, if_pos hpos, if_neg htr, List.append_nil]
+            rfl
+          rw [hgt]
+          exact h8
+        · have hl := h8.1
+          change outFinal.len.val = _ at hl
+          rw [hl, List.length_append, List.length_singleton]
+          omega
+        · rw [h8.2.2.1]; omega
+    · refine ⟨out5, ?_, ?_, ?_, ?_, fun hf => absurd hf hcg⟩
+      · unfold renderGuideBlockSpec
+        rw [hvalid]
+        dsimp only
+        rw [if_neg hcg, if_neg hpos]
+      · have hgt : guideTemplateBytes view callerLabel escalationLabel peerLabels = withEscBs := by
+          unfold guideTemplateBytes
+          dsimp only
+          rw [if_neg hcg, if_neg hpos]
+        rw [hgt]
+        exact hm5
       · have hl := hm5.1; omega
-  · simp only [hcg, ↓reduceIte]
-    have hpc0 : view.guide_peer_count = 0#u8 := by
-      by_contra hne
-      have hbn : (view.guide_peer_count != 0#u8) = true := bne_iff_ne.mpr hne
-      simp [hcg, hbn] at hgbad
-    refine ⟨out5, rfl, ?_, ?_, by omega, ?_⟩
-    · simpa [guideTemplateBytes, hescVal, baseBs, withEscBs, hcg] using hm5
-    · have hl := hm5.1; omega
-    · intro _
-      exact ⟨by have hl := hm5.1; omega, by rw [hm5.2.2.1, hpc0]⟩
+      · rw [hm5.2.2.1]; omega
 
 abbrev ByteSafeForGuide (b : Std.U8) : Prop :=
   (32 ≤ b.val ∧ b.val ≤ 126) ∨ b.val = 10
@@ -1891,8 +1946,7 @@ theorem labelBytes_safe {lb : types.LabelBuf} (hv : LabelValid lb) :
   have hilt : i < lb.len.val := by
     rw [List.length_take] at hi; omega
   have hib : i < lb.bytes.val.length := by
-    have hprop := lb.bytes.property
-    simp at hprop
+    have hprop : lb.bytes.val.length = 64 := by simp
     have := hv.2.1
     omega
   rw [← arrGet_eq_getElem lb.bytes i hib]
@@ -1957,53 +2011,61 @@ theorem guideTemplateBytes_safe (view : types.ProjectedView)
     · simp [hng, hv] at hpBad
     · exact ((peerLabelsOk_iff peerLabels view.guide_peer_count.val view.guide_peer_count.val 0
         (by omega)).mp hv) k (Nat.zero_le k) hk
-  have hbase : ∀ b ∈ headerBytesList ++ prefixMeList ++ labelBytes callerLabel ++ [10#u8], ByteSafeForGuide b := by
+  set baseBs := headerBytesList ++ prefixMeList ++ labelBytes callerLabel ++ [10#u8]
+  have hbase : ∀ b ∈ baseBs, ByteSafeForGuide b := by
     intro b hb
-    simp only [List.mem_append, List.mem_singleton] at hb
+    simp only [baseBs, List.mem_append, List.mem_singleton] at hb
     rcases hb with ((h1 | h2) | h3) | rfl
     · exact list_safe_header b h1
     · exact list_safe_me b h2
     · exact labelBytes_safe hclV b h3
     · exact Or.inr rfl
-  have hwesc : ∀ b ∈ (if hescVal then
-      (headerBytesList ++ prefixMeList ++ labelBytes callerLabel ++ [10#u8]) ++
-        (if view.caller_is_guest then prefixGatewayList else prefixSupervisorList) ++
+  set withEscBs :=
+    if hescVal then
+      baseBs ++ (if view.caller_is_guest then prefixGatewayList else prefixSupervisorList) ++
         labelBytes escalationLabel ++ [10#u8]
-      else headerBytesList ++ prefixMeList ++ labelBytes callerLabel ++ [10#u8]),
-      ByteSafeForGuide b := by
+    else baseBs
+  have hwesc : ∀ b ∈ withEscBs, ByteSafeForGuide b := by
     intro b hb
     by_cases hh : hescVal = true
-    · simp only [hh, ↓reduceIte, List.mem_append, List.mem_singleton] at hb
-      rcases hb with ((h1 | h2) | h3) | rfl
-      · exact hbase b h1
-      · cases hcg : view.caller_is_guest <;> simp only [hcg, Bool.false_eq_true, ↓reduceIte] at h2
-        · exact list_safe_sup b h2
-        · exact list_safe_gw b h2
-      · exact labelBytes_safe (hescV hh) b h3
-      · exact Or.inr rfl
+    · simp only [withEscBs, hh, ↓reduceIte] at hb
+      rcases List.mem_append.mp hb with hb1 | h4
+      · rcases List.mem_append.mp hb1 with hb2 | h3
+        · rcases List.mem_append.mp hb2 with h1 | h2
+          · exact hbase b h1
+          · by_cases hcg : view.caller_is_guest = true
+            · rw [if_pos hcg] at h2; exact list_safe_gw b h2
+            · rw [if_neg hcg] at h2; exact list_safe_sup b h2
+        · exact labelBytes_safe (hescV hh) b h3
+      · simp only [List.mem_singleton] at h4; subst h4; exact Or.inr rfl
     · have hhf : hescVal = false := Bool.eq_false_iff.mpr hh
-      simp only [hhf, Bool.false_eq_true, ↓reduceIte] at hb
+      simp only [withEscBs, hhf, Bool.false_eq_true, ↓reduceIte] at hb
       exact hbase b hb
   intro b hb
   unfold guideTemplateBytes at hb
   dsimp only at hb
-  cases hcg : view.caller_is_guest
-  · simp only [hcg, Bool.false_eq_true, ↓reduceIte] at hb
-    split at hb
-    · simp only [List.mem_append, List.mem_singleton] at hb
-      rcases hb with (((h1 | h2) | h3) | h4) | rfl
-      · exact hwesc b h1
-      · exact list_safe_peers b h2
-      · unfold peerListBytes at h3
-        exact peerListBytesAux_safe peerLabels (min view.guide_peer_count.val 6)
-          (min view.guide_peer_count.val 6) 0 (by omega)
-          (fun k _ hk => hpeersV hcg k (by omega)) b h3
-      · split at h4
-        · exact list_safe_more b h4
-        · simp at h4
-      · exact Or.inr rfl
-    · exact hwesc b hb
-  · simp only [hcg, ↓reduceIte] at hb
+  by_cases hcg : view.caller_is_guest = true
+  · rw [if_pos hcg] at hb
     exact hwesc b hb
+  · have hcgf : view.caller_is_guest = false := Bool.eq_false_iff.mpr hcg
+    rw [if_neg hcg] at hb
+    by_cases hpos : view.guide_peer_count.val > 0
+    · rw [if_pos hpos] at hb
+      rcases List.mem_append.mp hb with hb1 | h5
+      · rcases List.mem_append.mp hb1 with hb2 | h4
+        · rcases List.mem_append.mp hb2 with hb3 | h3
+          · rcases List.mem_append.mp hb3 with h1 | h2
+            · exact hwesc b h1
+            · exact list_safe_peers b h2
+          · unfold peerListBytes at h3
+            exact peerListBytesAux_safe peerLabels (min view.guide_peer_count.val 6)
+              (min view.guide_peer_count.val 6) 0 (by omega)
+              (fun k _ hk => hpeersV hcgf k (by omega)) b h3
+        · by_cases htr : view.peers_truncated = true
+          · rw [if_pos htr] at h4; exact list_safe_more b h4
+          · rw [if_neg htr] at h4; simp at h4
+      · simp only [List.mem_singleton] at h5; subst h5; exact Or.inr rfl
+    · rw [if_neg hpos] at hb
+      exact hwesc b hb
 
 end PulseCore
