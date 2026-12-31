@@ -491,6 +491,7 @@ impl DirHandle {
             let _ = unsafe { libc::close(dup_fd) };
             return Err(AppError::InputCustody);
         }
+        unsafe { libc::rewinddir(dirp) };
 
         let mut names = Vec::new();
         loop {
@@ -562,6 +563,7 @@ fn clear_dir_contents(dirfd: RawFd) -> Result<(), AppError> {
         let _ = unsafe { libc::close(dup_fd) };
         return Err(AppError::AtomicPublishFailed);
     }
+    unsafe { libc::rewinddir(dirp) };
 
     let mut entries = Vec::new();
     loop {
