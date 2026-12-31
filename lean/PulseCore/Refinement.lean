@@ -547,8 +547,6 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
                 visible_peer_count (decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8))
                 guide_peers guide_peer_count))) = _
       rw [collect_guide_peers_eq, bind_ok]
-      rcases hcp : collectPeersSpec peerVal (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0 with ⟨gp, vc, gc⟩
-      rfl
     · simp only [↓reduceIte]
       rw [array_index_usize_ok g.gateway_target _ hidx, U8.cast_Usize_val_eq, bind_ok]
       set gw := arrGet g.gateway_target caller.val
@@ -607,8 +605,6 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
                 visible_peer_count (decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8))
                 guide_peers guide_peer_count))) = _
       rw [collect_guide_peers_eq, bind_ok]
-      rcases hcp : collectPeersSpec 0#u64 (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0 with ⟨gp, vc, gc⟩
-      rfl
 
 /-! ## FSPEC-002 Supervision, Policy & Escalation Refinement -/
 
