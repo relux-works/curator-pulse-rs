@@ -415,12 +415,12 @@ private theorem collectPeersSpec_inv (peer_mask : Std.U64) :
        (∀ k, k < 6 →
          if _hk : k < gc.val then (arrGet gp k).val = pref[k]!
          else arrGet gp k = types.NO_SEAT)) →
-      let (gp', vc', gc') := collectPeersSpec peer_mask gp vc gc i
-      vc'.val = (maskBits peer_mask).length ∧
-      gc'.val = min (maskBits peer_mask).length 6 ∧
+      let res := collectPeersSpec peer_mask gp vc gc i
+      res.2.1.val = (maskBits peer_mask).length ∧
+      res.2.2.val = min (maskBits peer_mask).length 6 ∧
       (∀ k, k < 6 →
-        if _hk : k < gc'.val then (arrGet gp' k).val = (maskBits peer_mask)[k]!
-        else arrGet gp' k = types.NO_SEAT) := by
+        if _hk : k < res.2.2.val then (arrGet res.1 k).val = (maskBits peer_mask)[k]!
+        else arrGet res.1 k = types.NO_SEAT) := by
   intro rem
   induction rem with
   | zero =>
@@ -532,12 +532,12 @@ private theorem collectPeersSpec_inv (peer_mask : Std.U64) :
             List.getElem?_eq_getElem hkl', List.getElem_append_left hkl]
 
 theorem collectPeersSpec_props (peer_mask : Std.U64) :
-    let (gp, vc, gc) := collectPeersSpec peer_mask (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0
-    vc.val = popcount64 peer_mask ∧
-    gc.val = min (popcount64 peer_mask) 6 ∧
+    let res := collectPeersSpec peer_mask (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0
+    res.2.1.val = popcount64 peer_mask ∧
+    res.2.2.val = min (popcount64 peer_mask) 6 ∧
     (∀ k, k < 6 →
-      if _hk : k < gc.val then (arrGet gp k).val = (maskBits peer_mask)[k]!
-      else arrGet gp k = types.NO_SEAT) := by
+      if _hk : k < res.2.2.val then (arrGet res.1 k).val = (maskBits peer_mask)[k]!
+      else arrGet res.1 k = types.NO_SEAT) := by
   have h := collectPeersSpec_inv peer_mask 64 0 (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 rfl
   apply h
   refine ⟨by simp, by simp, ?_⟩
@@ -550,7 +550,7 @@ def projectViewRaw (g : types.PolicyGraph) (caller : Std.U8) : types.ProjectedVi
   let visible_mask := effectiveObserveRaw g caller
   let messageable_mask := effectiveMessageRaw g caller
   let caller_is_guest := bitAt g.is_guest caller.val
-  let (supervisor, gateway, peer_mask) :=
+  let ep :=
     if caller_is_guest then
       let gw := arrGet g.gateway_target caller.val
       let resolved_gw :=
@@ -569,6 +569,9 @@ def projectViewRaw (g : types.PolicyGraph) (caller : Std.U8) : types.ProjectedVi
           types.NO_SEAT
       let peers := (visible_mask &&& ~~~bitOfMask caller.val) &&& ~~~bitOfMask resolved_sup.val
       (resolved_sup, types.NO_SEAT, peers)
+  let supervisor := ep.1
+  let gateway := ep.2.1
+  let peer_mask := ep.2.2
   let cp := collectPeersSpec peer_mask (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0
   let guide_peers := cp.1
   let visible_peer_count := cp.2.1
@@ -820,10 +823,10 @@ def walkToRootVerdict (seat_count : Std.U8) (sup : Array Std.U8 64#usize) (start
   if seat_count.val = 0 ∨ seat_count.val > 64 then .error .SeatCountOutOfBounds
   else if start.val ≥ seat_count.val then .error .InvalidSupervisor
   else
-    let (status, depth) := walkToRootSpec seat_count.val sup start 0#u8 0#u8 0
-    if status = 1#u8 then .ok depth
-    else if status = 2#u8 then .error .InvalidSupervisor
-    else if status = 3#u8 then .error .SelfSupervision
+    let r := walkToRootSpec seat_count.val sup start 0#u8 0#u8 0
+    if r.1 = 1#u8 then .ok r.2
+    else if r.1 = 2#u8 then .error .InvalidSupervisor
+    else if r.1 = 3#u8 then .error .SelfSupervision
     else .error .SupervisionCycle
 
 def checkSupAcyclicSpec (seat_count : Std.U8) (sup : Array Std.U8 64#usize)
@@ -964,13 +967,13 @@ def walkEscVerdict (g : types.PolicyGraph) (caller : Std.U8) : Verdict types.Esc
   else if caller.val ≥ g.seat_count.val then .error .CallerUnknown
   else
     let hops0 := Array.repeat 64#usize types.NO_SEAT
-    let (hops1, len, status) := walkEscSpec g hops0 caller 0#u8 0#u8 0
-    if status = 1#u8 then
-      .ok { hops := hops1, len := len, terminates_at_root := true, terminates_at_gateway := false }
-    else if status = 2#u8 then .error .InvalidSupervisor
-    else if status = 3#u8 then .error .SelfSupervision
-    else if status = 4#u8 then .error .GuestDirectGrantForbidden
-    else if status = 5#u8 then .error .SupervisorNotAuthorized
+    let r := walkEscSpec g hops0 caller 0#u8 0#u8 0
+    if r.2.2 = 1#u8 then
+      .ok { hops := r.1, len := r.2.1, terminates_at_root := true, terminates_at_gateway := false }
+    else if r.2.2 = 2#u8 then .error .InvalidSupervisor
+    else if r.2.2 = 3#u8 then .error .SelfSupervision
+    else if r.2.2 = 4#u8 then .error .GuestDirectGrantForbidden
+    else if r.2.2 = 5#u8 then .error .SupervisorNotAuthorized
     else .error .SupervisionCycle
 
 def escalationChainSpec (g : types.PolicyGraph) (caller : Std.U8) : Verdict types.EscalationPath :=

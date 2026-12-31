@@ -36,7 +36,7 @@ private theorem effectiveObserveRaw_bit_iff (g : types.PolicyGraph) (c : Std.U8)
     by_cases hgw : gw.val < g.seat_count.val ∧ gw ≠ c ∧ bitAt g.is_gateway gw.val = true ∧
         bitAt (validSeatMask g.seat_count.val &&& ~~~g.revoked_mask) gw.val = true ∧
         bitAt (arrGet g.observe_grants c.val) gw.val = true
-    · rw [if_pos hgw]
+    · rw [ite_eq_left hgw]
       simp only [bitAt_or, bitAt_bitOfMask, Bool.or_eq_true, decide_eq_true_eq]
       have hgwRev : bitAt g.revoked_mask gw.val = false := by
         have h := hgw.2.2.2.1
@@ -51,7 +51,7 @@ private theorem effectiveObserveRaw_bit_iff (g : types.PolicyGraph) (c : Std.U8)
       · rintro ⟨htsc, hrev, rfl | ⟨rfl, _, _, _⟩⟩
         · exact Or.inl ⟨hc64, rfl⟩
         · exact Or.inr ⟨by omega, rfl⟩
-    · rw [if_neg hgw]
+    · rw [ite_eq_right hgw]
       simp only [bitAt_bitOfMask, decide_eq_true_eq]
       constructor
       · rintro ⟨_, rfl⟩
@@ -99,7 +99,7 @@ private theorem checkSupBoundsSpec_zero_iff (n : Nat) (sup : Array Std.U8 64#usi
     unfold checkSupBoundsSpec
     simp only [hlt, ↓reduceDIte, ↓reduceIte]
     by_cases hinv : (arrGet sup i).val ≠ 255 ∧ (arrGet sup i).val ≥ n
-    · rw [if_pos hinv]
+    · rw [ite_eq_left hinv]
       rw [checkSupBoundsSpec_preserved n sup r (i + 1) 1#u8 (by omega) (by decide)]
       constructor
       · intro h; cases h
@@ -107,9 +107,9 @@ private theorem checkSupBoundsSpec_zero_iff (n : Nat) (sup : Array Std.U8 64#usi
         have hiok := (hall i (Nat.le_refl i) hlt).1
         unfold parentAt at hiok
         omega
-    · rw [if_neg hinv]
+    · rw [ite_eq_right hinv]
       by_cases hself : (arrGet sup i).val = i
-      · rw [if_pos hself]
+      · rw [ite_eq_left hself]
         rw [checkSupBoundsSpec_preserved n sup r (i + 1) 2#u8 (by omega) (by decide)]
         constructor
         · intro h; cases h
@@ -117,7 +117,7 @@ private theorem checkSupBoundsSpec_zero_iff (n : Nat) (sup : Array Std.U8 64#usi
           have hiok := (hall i (Nat.le_refl i) hlt).2
           unfold parentAt at hiok
           exact absurd hself hiok
-      · rw [if_neg hself]
+      · rw [ite_eq_right hself]
         rw [ih (i + 1) (by omega)]
         constructor
         · intro hrest k hik hkn
@@ -151,18 +151,18 @@ private theorem checkSupBoundsSpec_first_err (n : Nat) (sup : Array Std.U8 64#us
       constructor
       · intro hbad
         unfold parentAt at hbad
-        rw [if_pos hbad]
+        rw [ite_eq_left hbad]
         exact checkSupBoundsSpec_preserved n sup r (i + 1) 1#u8 (by omega) (by decide)
       · rintro ⟨hok, hself⟩
         unfold parentAt at hok hself
         have hnotbad : ¬ ((arrGet sup i).val ≠ 255 ∧ (arrGet sup i).val ≥ n) := by omega
-        rw [if_neg hnotbad, if_pos hself]
+        rw [ite_eq_right hnotbad, ite_eq_left hself]
         exact checkSupBoundsSpec_preserved n sup r (i + 1) 2#u8 (by omega) (by decide)
     · have hiok := hprev i (Nat.le_refl i) (by omega)
       unfold parentAt at hiok
       have h1 : ¬ ((arrGet sup i).val ≠ 255 ∧ (arrGet sup i).val ≥ n) := by omega
       have h2 : ¬ ((arrGet sup i).val = i) := hiok.2
-      rw [if_neg h1, if_neg h2]
+      rw [ite_eq_right h1, ite_eq_right h2]
       exact ih (i + 1) target (by omega) (by omega) htn (fun k hik hkt => hprev k (by omega) hkt)
 
 private theorem checkSupBoundsSpec_values (n : Nat) (sup : Array Std.U8 64#usize) :
@@ -250,7 +250,7 @@ private theorem walkToRootSpec_wf_equiv (n : Nat) (sup : Array Std.U8 64#usize)
         have hnot : ¬ ((arrGet sup cur.val).val = 255 ∨ (arrGet sup cur.val).val ≥ n) := by
           change ¬ (parentAt sup cur.val = 255 ∨ p.val ≥ n); omega
         dsimp only
-        rw [if_neg hnot]
+        rw [ite_eq_right hnot]
       have hpow : parentPow n sup (r + 1) cur.val = parentPow n sup r p.val := by
         have := parentPow_add n sup cur.val 1 r p.val hstep
         rwa [Nat.add_comm] at this
@@ -566,7 +566,6 @@ private theorem validateSupervisionSpec_ok_iff (seat_count : Std.U8) (sup : Arra
       unfold checkSupBoundsVerdict
       simp [hsc, hbd0]
     simp only [hsc, ↓reduceIte, hbv]
-    dsimp only
     unfold checkSupAcyclicVerdict
     simp only [hsc, ↓reduceIte]
     apply (checkSupAcyclicSpec_ok_iff seat_count sup seat_count.val 0 (by omega)).mpr
@@ -596,8 +595,8 @@ private theorem validate_policy_ok_implies_props (g : types.PolicyGraph)
   set invalid := ~~~validSeatMask g.seat_count.val
   by_cases hhi : (g.is_guest &&& invalid) ≠ 0#u64 ∨ (g.is_gateway &&& invalid) ≠ 0#u64 ∨
       (g.revoked_mask &&& invalid) ≠ 0#u64
-  · rw [if_pos hhi] at hv; cases hv
-  rw [if_neg hhi] at hv
+  · rw [ite_eq_left hhi] at hv; cases hv
+  rw [ite_eq_right hhi] at hv
   have hhi1 : (g.is_guest &&& invalid) = 0#u64 := by
     by_contra hne; exact hhi (Or.inl hne)
   have hhi2 : (g.is_gateway &&& invalid) = 0#u64 := by
@@ -617,10 +616,10 @@ private theorem validate_policy_ok_implies_props (g : types.PolicyGraph)
     · simp [hmo] at hv
     simp only [hmo, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hv
     by_cases hgr : (g.is_guest &&& g.is_gateway) ≠ 0#u64 ∨
-        !guestRulesOk g.seat_count g.supervisors g.is_guest g.is_gateway
-          g.observe_grants g.message_grants g.gateway_target g.revoked_mask g.seat_count.val 0 = true
-    · rw [if_pos hgr] at hv; cases hv
-    rw [if_neg hgr] at hv
+        (!guestRulesOk g.seat_count g.supervisors g.is_guest g.is_gateway
+          g.observe_grants g.message_grants g.gateway_target g.revoked_mask g.seat_count.val 0) = true
+    · rw [ite_eq_left hgr] at hv; cases hv
+    rw [ite_eq_right hgr] at hv
     have hgg : (g.is_guest &&& g.is_gateway) = 0#u64 := by
       by_contra hne; exact hgr (Or.inl hne)
     have hgrok : guestRulesOk g.seat_count g.supervisors g.is_guest g.is_gateway
@@ -703,18 +702,18 @@ private theorem walkEscSpec_valid (g : types.PolicyGraph) (hp : PolicyValidProps
       ActiveSeat g cur.val →
       bitAt g.is_guest cur.val = false →
       parentPow g.seat_count.val g.supervisors rem cur.val = none →
-      let (hops', outLen, outStatus) := walkEscSpec g hops cur len 0#u8 step
-      outStatus = 1#u8 ∧
-      len.val + 1 ≤ outLen.val ∧ outLen.val ≤ g.seat_count.val ∧
-      (∀ j, j < len.val → arrGet hops' j = arrGet hops j) ∧
-      (∀ k, k < outLen.val - len.val →
+      let res := walkEscSpec g hops cur len 0#u8 step
+      res.2.2 = 1#u8 ∧
+      len.val + 1 ≤ res.2.1.val ∧ res.2.1.val ≤ g.seat_count.val ∧
+      (∀ j, j < len.val → arrGet res.1 j = arrGet hops j) ∧
+      (∀ k, k < res.2.1.val - len.val →
         parentPow g.seat_count.val g.supervisors k cur.val =
-          some (arrGet hops' (len.val + k)).val ∧
-        ActiveSeat g (arrGet hops' (len.val + k)).val ∧
-        bitAt g.is_guest (arrGet hops' (len.val + k)).val = false) ∧
-      (∀ k, k + 1 < outLen.val - len.val →
-        arrGet hops' (len.val + k + 1) = arrGet g.supervisors (arrGet hops' (len.val + k)).val) ∧
-      arrGet g.supervisors (arrGet hops' (outLen.val - 1)).val = types.NO_SEAT := by
+          some (arrGet res.1 (len.val + k)).val ∧
+        ActiveSeat g (arrGet res.1 (len.val + k)).val ∧
+        bitAt g.is_guest (arrGet res.1 (len.val + k)).val = false) ∧
+      (∀ k, k + 1 < res.2.1.val - len.val →
+        arrGet res.1 (len.val + k + 1) = arrGet g.supervisors (arrGet res.1 (len.val + k)).val) ∧
+      arrGet g.supervisors (arrGet res.1 (res.2.1.val - 1)).val = types.NO_SEAT := by
   intro rem
   induction rem with
   | zero =>
@@ -765,7 +764,7 @@ private theorem walkEscSpec_valid (g : types.PolicyGraph) (hp : PolicyValidProps
             change ¬ (parentAt g.supervisors cur.val = 255 ∨ p.val ≥ g.seat_count.val); omega
           have hval : (arrGet g.supervisors cur.val).val = cur.val := UScalar.val_eq_of_eq heq
           dsimp only
-          rw [if_neg hnot, hval]
+          rw [ite_eq_right hnot, hval]
         exact hp.acyclic.2 cur.val hact.2.2.1 1 (Nat.le_refl 1) h1
       have hpg : bitAt g.is_guest p.val = false := hp.no_guest_sup cur.val hact.2.2.1 hpNo
       have hpAuth := hp.active_sup_auth cur.val hact.2.2.1 hact.2.2.2 hng hpNo
@@ -777,7 +776,7 @@ private theorem walkEscSpec_valid (g : types.PolicyGraph) (hp : PolicyValidProps
         have hnot : ¬ ((arrGet g.supervisors cur.val).val = 255 ∨ (arrGet g.supervisors cur.val).val ≥ g.seat_count.val) := by
           change ¬ (parentAt g.supervisors cur.val = 255 ∨ p.val ≥ g.seat_count.val); omega
         dsimp only
-        rw [if_neg hnot]
+        rw [ite_eq_right hnot]
       have hnone' : parentPow g.seat_count.val g.supervisors r p.val = none := by
         have hadd := parentPow_add g.seat_count.val g.supervisors cur.val 1 r p.val hstep1
         rw [Nat.add_comm] at hadd
@@ -1019,7 +1018,7 @@ theorem projection_sound (g : types.PolicyGraph) (c t : Std.U8) :
         simp only [Bool.false_eq_true, ↓reduceIte]
         split at hne
         · rename_i hcond
-          rw [if_pos hcond]
+          rw [ite_eq_left hcond]
           exact hvis_ok _ hcond.2.2
         · exact absurd rfl hne
       · simp [hgu] at hne
@@ -1032,7 +1031,7 @@ theorem projection_sound (g : types.PolicyGraph) (c t : Std.U8) :
         simp only [↓reduceIte]
         split at hne
         · rename_i hcond
-          rw [if_pos hcond]
+          rw [ite_eq_left hcond]
           exact hvis_ok _ hcond.2.2.2.2
         · exact absurd rfl hne
 
@@ -1250,8 +1249,8 @@ theorem hidden_graph_noninterference (g1 g2 : types.PolicyGraph) (c1 c2 : Std.U8
         have h2ne : s2.val ≠ c2.val := fun heq =>
           h1.2 (hphi_inj s1.val c1.val (h2a.2.symm.trans (heq.trans hlow.phi_caller.symm)))
         have h2 : ActiveAuth g2 c2.val s2.val ∧ s2.val ≠ c2.val := ⟨h2a.1, h2ne⟩
-        have hv1eq : v1.supervisor = s1 := by rw [hv1s, if_pos (hc1_iff.mpr h1)]
-        have hv2eq : v2.supervisor = s2 := by rw [hv2s, if_pos (hc2_iff.mpr h2)]
+        have hv1eq : v1.supervisor = s1 := by rw [hv1s, ite_eq_left (hc1_iff.mpr h1)]
+        have hv2eq : v2.supervisor = s2 := by rw [hv2s, ite_eq_left (hc2_iff.mpr h2)]
         have hs1ne : s1 ≠ types.NO_SEAT := fun heq => by
           have := UScalar.val_eq_of_eq heq; rw [no_seat_val] at this; have := hlow.active1.2.1; have := h1.1.1; omega
         have hs2ne : s2 ≠ types.NO_SEAT := fun heq => by
@@ -1264,8 +1263,8 @@ theorem hidden_graph_noninterference (g1 g2 : types.PolicyGraph) (c1 c2 : Std.U8
           have h1ne : s1.val ≠ c1.val := fun heq =>
             h2.2 (by rw [h1a.2, heq, hlow.phi_caller])
           exact h1 ⟨h1a.1, h1ne⟩
-        have hv1eq : v1.supervisor = types.NO_SEAT := by rw [hv1s, if_neg (fun h => h1 (hc1_iff.mp h))]
-        have hv2eq : v2.supervisor = types.NO_SEAT := by rw [hv2s, if_neg (fun h => h2 (hc2_iff.mp h))]
+        have hv1eq : v1.supervisor = types.NO_SEAT := by rw [hv1s, ite_eq_right (fun h => h1 (hc1_iff.mp h))]
+        have hv2eq : v2.supervisor = types.NO_SEAT := by rw [hv2s, ite_eq_right (fun h => h2 (hc2_iff.mp h))]
         rw [hv1eq, hv2eq]
         exact ⟨Iff.rfl, fun hn => absurd rfl hn⟩
     · have hgu2 : bitAt g2.is_guest c2.val = true := by rw [← hlow.same_guest, hgu1]
@@ -1318,8 +1317,8 @@ theorem hidden_graph_noninterference (g1 g2 : types.PolicyGraph) (c1 c2 : Std.U8
         have h2ne : gw2.val ≠ c2.val := fun heq =>
           h1.2 (hphi_inj gw1.val c1.val (h2a.2.symm.trans (heq.trans hlow.phi_caller.symm)))
         have h2 : ActiveAuth g2 c2.val gw2.val ∧ gw2.val ≠ c2.val := ⟨h2a.1, h2ne⟩
-        have hv1eq : v1.gateway = gw1 := by rw [hv1g, if_pos (hc1_iff.mpr h1)]
-        have hv2eq : v2.gateway = gw2 := by rw [hv2g, if_pos (hc2_iff.mpr h2)]
+        have hv1eq : v1.gateway = gw1 := by rw [hv1g, ite_eq_left (hc1_iff.mpr h1)]
+        have hv2eq : v2.gateway = gw2 := by rw [hv2g, ite_eq_left (hc2_iff.mpr h2)]
         have hgw1ne : gw1 ≠ types.NO_SEAT := fun heq => by
           have := UScalar.val_eq_of_eq heq; rw [no_seat_val] at this; have := hlow.active1.2.1; have := h1.1.1; omega
         have hgw2ne : gw2 ≠ types.NO_SEAT := fun heq => by
@@ -1332,8 +1331,8 @@ theorem hidden_graph_noninterference (g1 g2 : types.PolicyGraph) (c1 c2 : Std.U8
           have h1ne : gw1.val ≠ c1.val := fun heq =>
             h2.2 (by rw [h1a.2, heq, hlow.phi_caller])
           exact h1 ⟨h1a.1, h1ne⟩
-        have hv1eq : v1.gateway = types.NO_SEAT := by rw [hv1g, if_neg (fun h => h1 (hc1_iff.mp h))]
-        have hv2eq : v2.gateway = types.NO_SEAT := by rw [hv2g, if_neg (fun h => h2 (hc2_iff.mp h))]
+        have hv1eq : v1.gateway = types.NO_SEAT := by rw [hv1g, ite_eq_right (fun h => h1 (hc1_iff.mp h))]
+        have hv2eq : v2.gateway = types.NO_SEAT := by rw [hv2g, ite_eq_right (fun h => h2 (hc2_iff.mp h))]
         rw [hv1eq, hv2eq]
         exact ⟨Iff.rfl, fun hn => absurd rfl hn⟩
   have hpeer_map : maskBits v2.peer_mask = (maskBits v1.peer_mask).map phi := by
@@ -1666,7 +1665,6 @@ theorem accepted_graph_acyclic (seat_count : Std.U8) (supervisors : Array Std.U8
     rw [validate_supervision_eq]
     unfold validateSupervisionSpec checkSupAcyclicVerdict
     simp only [hsc, ↓reduceIte, hbv]
-    dsimp only
     rw [checkSupAcyclicSpec_cycle_err seat_count supervisors hwf hnoself seat_count.val 0 (by omega) hnotTerm]
     rfl
 
@@ -1788,7 +1786,7 @@ theorem nonroot_has_authorized_escalation (g : types.PolicyGraph) (c : Std.U8) :
           change ¬ (parentAt g.supervisors c.val = 255 ∨ p.val ≥ g.seat_count.val); omega
         have hval : (arrGet g.supervisors c.val).val = c.val := UScalar.val_eq_of_eq heq
         dsimp only
-        rw [if_neg hnot, hval]
+        rw [ite_eq_right hnot, hval]
       exact hp.acyclic.2 c.val hact.2.2.1 1 (Nat.le_refl 1) h1
     have hpNeVal : p.val ≠ c.val := fun h => hpNe (UScalar.eq_of_val_eq h)
     have hp64 : p.val < 64 := by have := hact.2.1; omega
@@ -1847,7 +1845,7 @@ theorem escalation_terminates (g : types.PolicyGraph) (c : Std.U8)
         unfold walkEscVerdict
         simp only [hsc, hcu, ↓reduceIte]
         change (if res.2.2 = 1#u8 then .ok path else _) = .ok path
-        rw [if_pos hst1]
+        rw [ite_eq_left hst1]
       simp [hcc, hgu, hwd, liftResult]
     refine ⟨path, hchain, ?_, (fun hf => by cases hf)⟩
     intro _
@@ -2026,14 +2024,14 @@ theorem route_requires_grant (g : types.PolicyGraph) (c t : Std.U8) :
       · rintro ⟨d, hd⟩
         rw [check_route_eq] at hd
         unfold checkRouteSpec effectiveMessageSpec effectiveObserveSpec at hd
-        simp only [hcc] at hd
+        rw [hcc] at hd
         dsimp only at hd
         by_cases h1 : t = c ∨ t.val ≥ g.seat_count.val ∨ bitAt (effectiveObserveRaw g c) t.val = false
-        · rw [if_pos h1] at hd; simp [liftResult] at hd
-        · rw [if_neg h1] at hd
+        · rw [ite_eq_left h1] at hd; simp [liftResult] at hd
+        · rw [ite_eq_right h1] at hd
           by_cases h2 : bitAt (effectiveMessageRaw g c) t.val = false
           · unfold effectiveMessageRaw at h2
-            rw [if_pos h2] at hd; simp [liftResult] at hd
+            rw [ite_eq_left h2] at hd; simp [liftResult] at hd
           · have hne : t ≠ c := fun h => h1 (Or.inl h)
             have hlt : t.val < g.seat_count.val := by
               by_contra hge; exact h1 (Or.inr (Or.inl (by omega)))
@@ -2043,6 +2041,8 @@ theorem route_requires_grant (g : types.PolicyGraph) (c t : Std.U8) :
               Bool.ne_false_iff.mp h2
             exact ⟨hne, hlt, ho, hm⟩
       · rintro ⟨hne, hlt, ho, hm⟩
+        refine ⟨⟨c, t, if bitAt g.is_guest c.val then .GatewayOnly
+            else if t = arrGet g.supervisors c.val then .AskSupervisor else .AskPeer⟩, ?_⟩
         rw [check_route_eq]
         unfold checkRouteSpec effectiveMessageSpec effectiveObserveSpec
         have hnotGe : ¬ (t.val ≥ g.seat_count.val) := by omega
@@ -2052,7 +2052,7 @@ theorem route_requires_grant (g : types.PolicyGraph) (c t : Std.U8) :
     · intro d hd
       rw [check_route_eq] at hd
       unfold checkRouteSpec effectiveMessageSpec effectiveObserveSpec at hd
-      simp only [hcc] at hd
+      rw [hcc] at hd
       dsimp only at hd
       split at hd
       · simp [liftResult] at hd
@@ -2249,7 +2249,7 @@ theorem local_route_refines_full_route (g : types.PolicyGraph) (c t : Std.U8)
         apply Bool.eq_false_iff.mpr
         intro ho
         have ha := (effectiveObserveRaw_bit_iff g c hact t.val).mp ho
-        omega
+        exact absurd ha.1 (by omega)
       cases hgu : bitAt g.is_guest c.val
       · have hcg : (projectViewRaw g c).caller_is_guest = false := hgu
         have hvm : (projectViewRaw g c).visible_mask = effectiveObserveRaw g c := rfl
@@ -2271,11 +2271,11 @@ theorem local_route_refines_full_route (g : types.PolicyGraph) (c t : Std.U8)
               simp only [hgu, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq, bne_iff_ne]
               set p := arrGet g.supervisors c.val
               by_cases hp : p.val < g.seat_count.val ∧ p ≠ c ∧ bitAt (effectiveObserveRaw g c) p.val = true
-              · rw [if_pos hp]
+              · rw [ite_eq_left hp]
                 have hpNo : p ≠ types.NO_SEAT := fun h => by
-                  have := UScalar.val_eq_of_eq h; rw [no_seat_val] at this; have := hact.2.1; omega
+                  have := UScalar.val_eq_of_eq h; rw [no_seat_val] at this; have := hp.1; have := hact.2.1; omega
                 simp [hpNo]
-              · rw [if_neg hp]
+              · rw [ite_eq_right hp]
                 simp only [ne_eq, not_true_eq_false, and_false, false_iff]
                 intro hteq
                 apply hp
