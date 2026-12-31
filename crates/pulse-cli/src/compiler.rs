@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pulse_core::{
     LabelBuf, MAX_GUIDE_BYTES, MAX_GUIDE_PEERS, MAX_LABEL_BYTES, MAX_SEATS, NO_SEAT, PolicyGraph,
@@ -15,17 +16,37 @@ use crate::peercred::VerifiedPeerUid;
 use crate::schema::{
     CallerSummary, DeliveryAuthDecision, DeliveryRefusalCode, DirectoryRevoked, DirectoryView,
     ExecutionClass, GatewayView, GenerationMeta, LocalRouteOutput, MAX_DOMAINS_PER_SEAT,
-    MAX_POLICY_FILE_BYTES, MAX_TOOLS_PER_SEAT, MetaSeatRecord, PeerEntry, PrincipalBinding,
-    PulsePolicy, ROUTE_MODE_GATEWAY_ONLY, Readiness, RevocationLedger, SCHEMA_DELIVERY_AUTH,
-    SCHEMA_DIRECTORY_REVOKED, SCHEMA_DIRECTORY_VIEW, SCHEMA_GENERATION_META, SCHEMA_PULSE_POLICY,
-    SCHEMA_REVOCATIONS, SCHEMA_STORE_CURRENT, SCHEMA_TOPOLOGY_EXPORT, SeatClass,
-    SimulateRouteOutput, StoreCurrent, TopologyExport, label_from_str,
+    MAX_GENERATION_META_BYTES, MAX_POLICY_FILE_BYTES, MAX_TOOLS_PER_SEAT, MetaSeatRecord,
+    PeerEntry, PrincipalBinding, PulsePolicy, ROUTE_MODE_GATEWAY_ONLY, Readiness,
+    RevocationLedger, SCHEMA_DELIVERY_AUTH, SCHEMA_DIRECTORY_REVOKED, SCHEMA_DIRECTORY_VIEW,
+    SCHEMA_GENERATION_META, SCHEMA_PULSE_POLICY, SCHEMA_REVOCATIONS, SCHEMA_STORE_CURRENT,
+    SCHEMA_TOPOLOGY_EXPORT, SeatClass, SimulateRouteOutput, StoreCurrent, TopologyExport,
+    label_from_str,
 };
+
+static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const EMPTY_LABEL: LabelBuf = LabelBuf {
     bytes: [0u8; MAX_LABEL_BYTES],
     len: 0,
 };
+
+/// Shared restricted-target predicate for `ExecutionClass::SameUidLead` used by
+/// BOTH directory projection compilation (`build_compiled_policy`) and delivery
+/// authorization (`rebuild_graph_from_meta` / `authorize_delivery_for_peer`).
+fn is_restricted_for_same_uid_lead(
+    caller_contours: &BTreeSet<&str>,
+    target_contours: &BTreeSet<&str>,
+    target_class: SeatClass,
+    target_isolated: bool,
+) -> bool {
+    let crosses_contour = caller_contours.is_empty()
+        || target_contours.is_empty()
+        || !target_contours.is_subset(caller_contours);
+    target_isolated
+        || crosses_contour
+        || matches!(target_class, SeatClass::Guest | SeatClass::Gateway)
+}
 
 #[derive(Debug, Clone)]
 pub struct CompiledSeat {
@@ -222,29 +243,6 @@ pub fn build_compiled_policy(
         gateway_target[usize::from(guest_idx)] = gw_idx;
     }
 
-    let mut observe_grants = [0u64; MAX_SEATS];
-    let mut message_grants = [0u64; MAX_SEATS];
-    let mut seen_grants = BTreeSet::new();
-    for grant in &policy.grants {
-        let _ = label_from_str(&grant.from)?;
-        let _ = label_from_str(&grant.to)?;
-        let Some(&from_idx) = seat_index.get(&grant.from) else {
-            return Err(AppError::UnknownSeatRef);
-        };
-        let Some(&to_idx) = seat_index.get(&grant.to) else {
-            return Err(AppError::UnknownSeatRef);
-        };
-        if !seen_grants.insert((from_idx, to_idx)) {
-            return Err(AppError::DuplicateGrant);
-        }
-        if grant.observe {
-            observe_grants[usize::from(from_idx)] |= bit_of(to_idx);
-        }
-        if grant.message {
-            message_grants[usize::from(from_idx)] |= bit_of(to_idx);
-        }
-    }
-
     let mut seat_principal: BTreeMap<String, PrincipalBinding> = BTreeMap::new();
     let mut owner_uids = BTreeSet::new();
     let mut isolated_uids = BTreeSet::new();
@@ -284,6 +282,58 @@ pub fn build_compiled_policy(
                 if owner_uids.contains(&binding.uid) || same_uid_lead_uids.contains(&binding.uid) {
                     return Err(AppError::PolicyInvalid);
                 }
+            }
+        }
+    }
+
+    let mut observe_grants = [0u64; MAX_SEATS];
+    let mut message_grants = [0u64; MAX_SEATS];
+    let mut seen_grants = BTreeSet::new();
+    for grant in &policy.grants {
+        let _ = label_from_str(&grant.from)?;
+        let _ = label_from_str(&grant.to)?;
+        let Some(&from_idx) = seat_index.get(&grant.from) else {
+            return Err(AppError::UnknownSeatRef);
+        };
+        let Some(&to_idx) = seat_index.get(&grant.to) else {
+            return Err(AppError::UnknownSeatRef);
+        };
+        if !seen_grants.insert((from_idx, to_idx)) {
+            return Err(AppError::DuplicateGrant);
+        }
+
+        let caller_is_same_uid_lead = seat_principal
+            .get(&grant.from)
+            .is_some_and(|p| p.execution_class == ExecutionClass::SameUidLead);
+        let withhold_restricted = if caller_is_same_uid_lead && !(grant.message && !grant.observe) {
+            let caller_contours: BTreeSet<&str> = seat_contours
+                .get(&grant.from)
+                .map(|s| s.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let target_contours: BTreeSet<&str> = seat_contours
+                .get(&grant.to)
+                .map(|s| s.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let target_class = sorted_seats[usize::from(to_idx)].class;
+            let target_isolated = seat_principal
+                .get(&grant.to)
+                .is_some_and(|p| p.execution_class.adversarial_isolation());
+            is_restricted_for_same_uid_lead(
+                &caller_contours,
+                &target_contours,
+                target_class,
+                target_isolated,
+            )
+        } else {
+            false
+        };
+
+        if !withhold_restricted {
+            if grant.observe {
+                observe_grants[usize::from(from_idx)] |= bit_of(to_idx);
+            }
+            if grant.message {
+                message_grants[usize::from(from_idx)] |= bit_of(to_idx);
             }
         }
     }
@@ -506,7 +556,7 @@ fn load_generation_meta(
 ) -> Result<GenerationMeta, AppError> {
     let gens_dir = store_dir.open_subdir("generations", true)?;
     let active_dir = gens_dir.open_subdir(&current.generation_dir, true)?;
-    let bytes = active_dir.read_file_bounded("meta.json", MAX_POLICY_FILE_BYTES, true)?;
+    let bytes = active_dir.read_file_bounded("meta.json", MAX_GENERATION_META_BYTES, true)?;
     let meta: GenerationMeta =
         serde_json::from_slice(&bytes).map_err(|_| AppError::ViewInvalid)?;
     if meta.schema != SCHEMA_GENERATION_META || meta.policy_generation != current.active_generation
@@ -516,8 +566,195 @@ fn load_generation_meta(
     Ok(meta)
 }
 
-/// Compile `topology-export/v1` + `pulse-policy/v1` and atomically publish an
-/// immutable generation directory + per-principal views + `current.json`.
+fn load_generation_revocations_opt(
+    store_dir: &DirHandle,
+    current: &StoreCurrent,
+) -> Result<Option<RevocationLedger>, AppError> {
+    let gens_dir = store_dir.open_subdir("generations", true)?;
+    let active_dir = gens_dir.open_subdir(&current.generation_dir, true)?;
+    if !active_dir.exists_entry("revocations.json")? {
+        return Ok(None);
+    }
+    let bytes = active_dir.read_file_bounded("revocations.json", MAX_POLICY_FILE_BYTES, true)?;
+    let ledger: RevocationLedger =
+        serde_json::from_slice(&bytes).map_err(|_| AppError::ViewInvalid)?;
+    if ledger.schema != SCHEMA_REVOCATIONS {
+        return Err(AppError::ViewInvalid);
+    }
+    for seat in &ledger.revoked_seats {
+        let _ = label_from_str(seat)?;
+    }
+    Ok(Some(ledger))
+}
+
+fn parse_revocation_bytes(bytes: &[u8]) -> Result<RevocationLedger, AppError> {
+    let ledger: RevocationLedger =
+        serde_json::from_slice(bytes).map_err(|_| AppError::ViewInvalid)?;
+    if ledger.schema != SCHEMA_REVOCATIONS {
+        return Err(AppError::ViewInvalid);
+    }
+    for seat in &ledger.revoked_seats {
+        let _ = label_from_str(seat)?;
+    }
+    Ok(ledger)
+}
+
+fn cleanup_leftover_staging(store_dir: &DirHandle) -> Result<(), AppError> {
+    for entry in store_dir.list_entry_names()? {
+        if entry.starts_with(".current.json.tmp.") || entry.starts_with(".revocations.json.tmp.") {
+            let _ = store_dir.unlink_file_if_exists(&entry);
+        }
+    }
+    if store_dir.exists_entry("generations")?
+        && let Ok(gens_dir) = store_dir.open_subdir("generations", true)
+    {
+        for entry in gens_dir.list_entry_names()? {
+            if entry.contains(".tmp.") {
+                if gens_dir.is_subdir_entry(&entry).unwrap_or(false) {
+                    let _ = gens_dir.remove_dir_recursive(&entry);
+                } else {
+                    let _ = gens_dir.unlink_file_if_exists(&entry);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
+    let Some(current) = load_store_current(store_dir)? else {
+        cleanup_leftover_staging(store_dir)?;
+        return Ok(());
+    };
+
+    let meta = load_generation_meta(store_dir, &current)?;
+    let gen_ledger_opt = load_generation_revocations_opt(store_dir, &current)?;
+    let mut live_ledger_opt = load_revocation_ledger(store_dir)?;
+
+    // Promote any staged revocations tmp file left behind by an interrupted commit
+    // if it matches or advances the committed ledger epoch, then clean all tmp files.
+    let mut best_tmp: Option<(String, RevocationLedger)> = None;
+    for entry in store_dir.list_entry_names()? {
+        if entry.starts_with(".revocations.json.tmp.")
+            && let Ok(bytes) = store_dir.read_file_bounded(&entry, MAX_POLICY_FILE_BYTES, true)
+            && let Ok(parsed) = parse_revocation_bytes(&bytes)
+        {
+            let replace = best_tmp
+                .as_ref()
+                .is_none_or(|(_, cur)| parsed.revocation_epoch >= cur.revocation_epoch);
+            if replace {
+                best_tmp = Some((entry, parsed));
+            }
+        }
+    }
+
+    if let Some((tmp_name, tmp_ledger)) = best_tmp {
+        let should_promote = match &live_ledger_opt {
+            None => true,
+            Some(live) => tmp_ledger.revocation_epoch > live.revocation_epoch,
+        };
+        if should_promote {
+            store_dir.rename_entry(&tmp_name, "revocations.json")?;
+            live_ledger_opt = Some(tmp_ledger);
+        } else {
+            let _ = store_dir.unlink_file_if_exists(&tmp_name);
+        }
+    }
+    cleanup_leftover_staging(store_dir)?;
+
+    let mut effective_ledger = match (live_ledger_opt, gen_ledger_opt) {
+        (Some(live), Some(gen_l)) if gen_l.revocation_epoch > live.revocation_epoch => {
+            let bytes = serde_json::to_vec_pretty(&gen_l)
+                .map_err(|_| AppError::AtomicPublishFailed)?;
+            store_dir.write_file_atomic("revocations.json", &bytes, 0o600)?;
+            gen_l
+        }
+        (Some(live), _) => live,
+        (None, Some(gen_l)) => {
+            let bytes = serde_json::to_vec_pretty(&gen_l)
+                .map_err(|_| AppError::AtomicPublishFailed)?;
+            store_dir.write_file_atomic("revocations.json", &bytes, 0o600)?;
+            gen_l
+        }
+        (None, None) => return Err(AppError::InputCustody),
+    };
+
+    let mut revoked_set: BTreeSet<String> = effective_ledger.revoked_seats.iter().cloned().collect();
+    let mut ledger_dirty = false;
+    for rec in &meta.seats {
+        if rec.revoked && revoked_set.insert(rec.id.clone()) {
+            ledger_dirty = true;
+        }
+    }
+    if ledger_dirty {
+        effective_ledger.revoked_seats = revoked_set.iter().cloned().collect();
+        let bytes = serde_json::to_vec_pretty(&effective_ledger)
+            .map_err(|_| AppError::AtomicPublishFailed)?;
+        store_dir.write_file_atomic("revocations.json", &bytes, 0o600)?;
+    }
+
+    let gens_dir = store_dir.open_subdir("generations", true)?;
+    let active_dir = gens_dir.open_subdir(&current.generation_dir, true)?;
+    let seats_dir = active_dir.open_subdir("seats", true)?;
+    let principals_dir = store_dir.ensure_subdir("principals", 0o700, false)?;
+
+    let mut active_ids = BTreeSet::new();
+    for rec in &meta.seats {
+        active_ids.insert(rec.id.clone());
+        let seat_dir = principals_dir.ensure_subdir(&rec.id, 0o700, false)?;
+        for entry in seat_dir.list_entry_names()? {
+            if entry.starts_with(".view.json.tmp.") {
+                let _ = seat_dir.unlink_file_if_exists(&entry);
+            }
+        }
+        let expected_bytes = if rec.revoked || revoked_set.contains(&rec.id) {
+            let tombstone = DirectoryRevoked {
+                schema: SCHEMA_DIRECTORY_REVOKED.to_string(),
+                seat: rec.id.clone(),
+            };
+            serde_json::to_vec_pretty(&tombstone).map_err(|_| AppError::AtomicPublishFailed)?
+        } else {
+            let file_name = format!("{}.json", rec.id);
+            let raw = seats_dir.read_file_bounded(&file_name, MAX_POLICY_FILE_BYTES, true)?;
+            let base_view = parse_and_verify_view_bytes(&raw)?;
+            let filtered = filter_live_revocations_into_view(
+                base_view,
+                &revoked_set,
+                rec.gateway_target.as_deref(),
+            )?;
+            serde_json::to_vec_pretty(&filtered).map_err(|_| AppError::AtomicPublishFailed)?
+        };
+        let needs_write = match seat_dir.read_file_bounded("view.json", MAX_POLICY_FILE_BYTES, false) {
+            Ok(existing) => existing != expected_bytes,
+            Err(_) => true,
+        };
+        if needs_write {
+            seat_dir.write_file_atomic("view.json", &expected_bytes, 0o640)?;
+        }
+    }
+
+    for entry in principals_dir.list_entry_names()? {
+        if !active_ids.contains(&entry) && principals_dir.is_subdir_entry(&entry).unwrap_or(false) {
+            let _ = principals_dir.remove_dir_recursive(&entry);
+        }
+    }
+    principals_dir.sync_dir()?;
+    store_dir.sync_dir()?;
+    Ok(())
+}
+
+/// Idempotently reconcile `<store>/principals/*/view.json`, `<store>/revocations.json`,
+/// and leftover `.tmp.*` staging artifacts against the committed `<store>/current.json`
+/// under `.store.lock` after an interrupted publication.
+pub fn reconcile_store(store_path: &Path) -> Result<(), AppError> {
+    let store_dir = DirHandle::open_existing(store_path, true)?;
+    let _store_lock = store_dir.lock_exclusive(".store.lock")?;
+    reconcile_store_locked(&store_dir)
+}
+
+/// Compile `topology-export/v1` + `pulse-policy/v1` and publish an immutable
+/// generation directory, revocation ledger, and per-principal views behind one
+/// authoritative `current.json` commit point under `.store.lock`.
 pub fn compile_store(
     topology_path: &Path,
     policy_path: &Path,
@@ -528,6 +765,8 @@ pub fn compile_store(
 
     let store_dir = DirHandle::open_or_create_owner_dir(store_path)?;
     let _store_lock = store_dir.lock_exclusive(".store.lock")?;
+    reconcile_store_locked(&store_dir)?;
+
     let prior_current = load_store_current(&store_dir)?;
     let mut prior_seats: BTreeSet<String> = BTreeSet::new();
     let prior_ledger = if let Some(prior) = &prior_current {
@@ -544,62 +783,6 @@ pub fn compile_store(
         load_revocation_ledger(&store_dir)?
     };
 
-    let gens_dir = store_dir.ensure_subdir("generations", 0o700, true)?;
-    let final_gen_name = format!("gen-{:08}", compiled.policy_generation);
-    if gens_dir.exists_entry(&final_gen_name)? {
-        return Err(AppError::GenerationRollback);
-    }
-
-    let tmp_gen_name = format!("{final_gen_name}.tmp.{}", std::process::id());
-    let staging_dir = gens_dir.create_exclusive_subdir(&tmp_gen_name, 0o700)?;
-
-    let stage_result = (|| -> Result<(), AppError> {
-        let seats_dir = staging_dir.create_exclusive_subdir("seats", 0o700)?;
-        for seat in &compiled.seats {
-            let file_name = format!("{}.json", seat.id);
-            let bytes = serialize_seat_artifact(seat)?;
-            seats_dir.write_file_atomic(&file_name, &bytes, 0o600)?;
-        }
-        seats_dir.sync_dir()?;
-
-        let meta = GenerationMeta {
-            schema: SCHEMA_GENERATION_META.to_string(),
-            policy_generation: compiled.policy_generation,
-            topology_generation: compiled.topology_generation,
-            seats: compiled
-                .seats
-                .iter()
-                .map(|s| MetaSeatRecord {
-                    id: s.id.clone(),
-                    index: s.index,
-                    class: s.class,
-                    supervisor: s.supervisor.clone(),
-                    revoked: s.revoked,
-                    gateway_alias: s.gateway_alias.clone(),
-                    gateway_target: s.gateway_target.clone(),
-                    contours: s.contours.clone(),
-                })
-                .collect(),
-            grants: compiled.grants.clone(),
-            principals: compiled.principals.clone(),
-        };
-        let meta_bytes =
-            serde_json::to_vec_pretty(&meta).map_err(|_| AppError::AtomicPublishFailed)?;
-        staging_dir.write_file_atomic("meta.json", &meta_bytes, 0o600)?;
-        staging_dir.sync_dir()
-    })();
-
-    drop(staging_dir);
-    if let Err(err) = stage_result {
-        let _ = gens_dir.remove_dir_recursive(&tmp_gen_name);
-        return Err(err);
-    }
-
-    if let Err(err) = gens_dir.rename_entry(&tmp_gen_name, &final_gen_name) {
-        let _ = gens_dir.remove_dir_recursive(&tmp_gen_name);
-        return Err(err);
-    }
-
     let (prior_epoch, prior_revoked) = prior_ledger
         .map(|l| (l.revocation_epoch, l.revoked_seats))
         .unwrap_or((0, Vec::new()));
@@ -615,15 +798,144 @@ pub fn compile_store(
     };
     let ledger_bytes =
         serde_json::to_vec_pretty(&next_ledger).map_err(|_| AppError::AtomicPublishFailed)?;
-    store_dir.write_file_atomic("revocations.json", &ledger_bytes, 0o600)?;
 
-    let principals_dir = store_dir.ensure_subdir("principals", 0o700, false)?;
+    let meta = GenerationMeta {
+        schema: SCHEMA_GENERATION_META.to_string(),
+        policy_generation: compiled.policy_generation,
+        topology_generation: compiled.topology_generation,
+        seats: compiled
+            .seats
+            .iter()
+            .map(|s| MetaSeatRecord {
+                id: s.id.clone(),
+                index: s.index,
+                class: s.class,
+                supervisor: s.supervisor.clone(),
+                revoked: s.revoked,
+                gateway_alias: s.gateway_alias.clone(),
+                gateway_target: s.gateway_target.clone(),
+                contours: s.contours.clone(),
+            })
+            .collect(),
+        grants: compiled.grants.clone(),
+        principals: compiled.principals.clone(),
+    };
+    let meta_bytes = serde_json::to_vec(&meta).map_err(|_| AppError::AtomicPublishFailed)?;
+    if meta_bytes.len() > MAX_GENERATION_META_BYTES {
+        return Err(AppError::InputTooLarge);
+    }
+
+    let gens_dir = store_dir.ensure_subdir("generations", 0o700, true)?;
+    let final_gen_name = format!("gen-{:08}", compiled.policy_generation);
+    if gens_dir.exists_entry(&final_gen_name)? {
+        return Err(AppError::GenerationRollback);
+    }
+
+    let pid = std::process::id();
+    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_gen_name = format!("{final_gen_name}.tmp.{pid}.{seq}");
+    let staging_dir = gens_dir.create_exclusive_subdir(&tmp_gen_name, 0o700)?;
+
+    let stage_gen_result = (|| -> Result<(), AppError> {
+        let seats_dir = staging_dir.create_exclusive_subdir("seats", 0o700)?;
+        for seat in &compiled.seats {
+            let file_name = format!("{}.json", seat.id);
+            let bytes = serialize_seat_artifact(seat)?;
+            seats_dir.write_file_atomic(&file_name, &bytes, 0o600)?;
+        }
+        seats_dir.sync_dir()?;
+        staging_dir.write_file_atomic("meta.json", &meta_bytes, 0o600)?;
+        staging_dir.write_file_atomic("revocations.json", &ledger_bytes, 0o600)?;
+        staging_dir.sync_dir()
+    })();
+
+    drop(staging_dir);
+    if let Err(err) = stage_gen_result {
+        let _ = gens_dir.remove_dir_recursive(&tmp_gen_name);
+        return Err(err);
+    }
+
+    if let Err(err) = gens_dir.rename_entry(&tmp_gen_name, &final_gen_name) {
+        let _ = gens_dir.remove_dir_recursive(&tmp_gen_name);
+        return Err(err);
+    }
+
+    // Phase 1b: stage ALL principal temp views, revocations temp, and current temp
+    // BEFORE mutating current.json, revocations.json, or any live principals/*/view.json.
+    let principals_dir = match store_dir.ensure_subdir("principals", 0o700, false) {
+        Ok(dir) => dir,
+        Err(err) => {
+            let _ = gens_dir.remove_dir_recursive(&final_gen_name);
+            return Err(err);
+        }
+    };
+
+    let tmp_rev_name = format!(".revocations.json.tmp.{pid}.{seq}");
+    let tmp_cur_name = format!(".current.json.tmp.{pid}.{seq}");
+    let mut staged_views: Vec<(String, String, bool)> = Vec::with_capacity(compiled.seats.len());
+
+    let stage_all_result = (|| -> Result<(), AppError> {
+        for seat in &compiled.seats {
+            let existed_before = principals_dir.exists_entry(&seat.id)?;
+            let seat_dir = principals_dir.ensure_subdir(&seat.id, 0o700, false)?;
+            let tmp_view = format!(".view.json.tmp.{pid}.{seq}");
+            let bytes = serialize_seat_artifact(seat)?;
+            seat_dir.stage_file_synced(&tmp_view, &bytes, 0o640)?;
+            staged_views.push((seat.id.clone(), tmp_view, !existed_before));
+        }
+
+        store_dir.stage_file_synced(&tmp_rev_name, &ledger_bytes, 0o600)?;
+
+        let current = StoreCurrent {
+            schema: SCHEMA_STORE_CURRENT.to_string(),
+            active_generation: compiled.policy_generation,
+            generation_dir: final_gen_name.clone(),
+        };
+        let cur_bytes =
+            serde_json::to_vec_pretty(&current).map_err(|_| AppError::AtomicPublishFailed)?;
+        store_dir.stage_file_synced(&tmp_cur_name, &cur_bytes, 0o600)?;
+        Ok(())
+    })();
+
+    if let Err(err) = stage_all_result {
+        let _ = store_dir.unlink_file_if_exists(&tmp_cur_name);
+        let _ = store_dir.unlink_file_if_exists(&tmp_rev_name);
+        for (seat_id, tmp_view, created_dir) in &staged_views {
+            if let Ok(seat_dir) = principals_dir.open_subdir(seat_id, false) {
+                let _ = seat_dir.unlink_file_if_exists(tmp_view);
+            }
+            if *created_dir {
+                let _ = principals_dir.rmdir_if_empty(seat_id);
+            }
+        }
+        let _ = gens_dir.remove_dir_recursive(&final_gen_name);
+        return Err(err);
+    }
+
+    // Phase 2: single authoritative commit point (`current.json`), followed by
+    // atomic activation of staged revocations + per-principal views and stale cleanup.
+    if let Err(err) = store_dir.rename_entry(&tmp_cur_name, "current.json") {
+        let _ = store_dir.unlink_file_if_exists(&tmp_cur_name);
+        let _ = store_dir.unlink_file_if_exists(&tmp_rev_name);
+        for (seat_id, tmp_view, created_dir) in &staged_views {
+            if let Ok(seat_dir) = principals_dir.open_subdir(seat_id, false) {
+                let _ = seat_dir.unlink_file_if_exists(tmp_view);
+            }
+            if *created_dir {
+                let _ = principals_dir.rmdir_if_empty(seat_id);
+            }
+        }
+        let _ = gens_dir.remove_dir_recursive(&final_gen_name);
+        return Err(err);
+    }
+
+    store_dir.rename_entry(&tmp_rev_name, "revocations.json")?;
+
     let mut new_seats = BTreeSet::new();
-    for seat in &compiled.seats {
-        new_seats.insert(seat.id.clone());
-        let seat_dir = principals_dir.ensure_subdir(&seat.id, 0o700, false)?;
-        let bytes = serialize_seat_artifact(seat)?;
-        seat_dir.write_file_atomic("view.json", &bytes, 0o640)?;
+    for (seat_id, tmp_view, _) in &staged_views {
+        new_seats.insert(seat_id.clone());
+        let seat_dir = principals_dir.open_subdir(seat_id, false)?;
+        seat_dir.rename_entry(tmp_view, "view.json")?;
     }
 
     for removed in prior_seats.difference(&new_seats) {
@@ -634,15 +946,6 @@ pub fn compile_store(
         }
     }
     principals_dir.sync_dir()?;
-
-    let current = StoreCurrent {
-        schema: SCHEMA_STORE_CURRENT.to_string(),
-        active_generation: compiled.policy_generation,
-        generation_dir: final_gen_name,
-    };
-    let cur_bytes =
-        serde_json::to_vec_pretty(&current).map_err(|_| AppError::AtomicPublishFailed)?;
-    store_dir.write_file_atomic("current.json", &cur_bytes, 0o600)?;
 
     Ok(CompileSummary {
         status: "ok",
@@ -672,6 +975,7 @@ pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, Ap
     let _ = label_from_str(seat)?;
     let store_dir = DirHandle::open_existing(store_path, true)?;
     let _store_lock = store_dir.lock_exclusive(".store.lock")?;
+    reconcile_store_locked(&store_dir)?;
     let Some(current) = load_store_current(&store_dir)? else {
         return Err(AppError::InputCustody);
     };
@@ -1066,6 +1370,11 @@ fn rebuild_graph_from_meta(meta: &GenerationMeta) -> Result<(PolicyGraph, BTreeM
         }
     }
 
+    let mut seat_principal: BTreeMap<&str, &PrincipalBinding> = BTreeMap::new();
+    for p in &meta.principals {
+        seat_principal.insert(p.seat.as_str(), p);
+    }
+
     let mut observe_grants = [0u64; MAX_SEATS];
     let mut message_grants = [0u64; MAX_SEATS];
     for g in &meta.grants {
@@ -1075,11 +1384,35 @@ fn rebuild_graph_from_meta(meta: &GenerationMeta) -> Result<(PolicyGraph, BTreeM
         let Some(&to_idx) = seat_index.get(&g.to) else {
             return Err(AppError::PolicyInvalid);
         };
-        if g.observe {
-            observe_grants[usize::from(from_idx)] |= bit_of(to_idx);
-        }
-        if g.message {
-            message_grants[usize::from(from_idx)] |= bit_of(to_idx);
+        let caller_is_same_uid_lead = seat_principal
+            .get(g.from.as_str())
+            .is_some_and(|p| p.execution_class == ExecutionClass::SameUidLead);
+        let withhold_restricted = if caller_is_same_uid_lead && !(g.message && !g.observe) {
+            let caller_rec = &meta.seats[usize::from(from_idx)];
+            let target_rec = &meta.seats[usize::from(to_idx)];
+            let caller_contours: BTreeSet<&str> =
+                caller_rec.contours.iter().map(String::as_str).collect();
+            let target_contours: BTreeSet<&str> =
+                target_rec.contours.iter().map(String::as_str).collect();
+            let target_isolated = seat_principal
+                .get(target_rec.id.as_str())
+                .is_some_and(|p| p.execution_class.adversarial_isolation());
+            is_restricted_for_same_uid_lead(
+                &caller_contours,
+                &target_contours,
+                target_rec.class,
+                target_isolated,
+            )
+        } else {
+            false
+        };
+        if !withhold_restricted {
+            if g.observe {
+                observe_grants[usize::from(from_idx)] |= bit_of(to_idx);
+            }
+            if g.message {
+                message_grants[usize::from(from_idx)] |= bit_of(to_idx);
+            }
         }
     }
 
@@ -1273,16 +1606,51 @@ pub fn authorize_delivery_for_peer(
         );
     };
 
+    let is_withheld_same_uid_grant = || -> bool {
+        if binding.execution_class != ExecutionClass::SameUidLead || target_idx == caller_idx {
+            return false;
+        }
+        let target_rec = &meta.seats[usize::from(target_idx)];
+        if target_rec.revoked || revoked_set.contains(&target_rec.id) {
+            return false;
+        }
+        let has_configured_grant = meta
+            .grants
+            .iter()
+            .any(|g| g.from == caller_seat && g.to == target_rec.id && g.observe);
+        if !has_configured_grant {
+            return false;
+        }
+        let target_isolated = meta.principals.iter().any(|p| {
+            p.seat == target_rec.id && p.execution_class.adversarial_isolation()
+        });
+        let caller_contours: BTreeSet<&str> =
+            caller_rec.contours.iter().map(String::as_str).collect();
+        let target_contours: BTreeSet<&str> =
+            target_rec.contours.iter().map(String::as_str).collect();
+        is_restricted_for_same_uid_lead(
+            &caller_contours,
+            &target_contours,
+            target_rec.class,
+            target_isolated,
+        )
+    };
+
     match pulse_core::visibility::can_observe(&graph, caller_idx, target_idx) {
         Ok(true) => {}
         Ok(false) => {
+            let code = if is_withheld_same_uid_grant() {
+                DeliveryRefusalCode::IsolationRequired
+            } else {
+                DeliveryRefusalCode::AccessDenied
+            };
             return deny_delivery(
                 Some(caller_seat),
                 target,
                 request_id,
                 current.active_generation,
                 rev_epoch,
-                DeliveryRefusalCode::AccessDenied,
+                code,
             );
         }
         Err(pulse_core::CoreError::Revoked) => {
@@ -1310,13 +1678,18 @@ pub fn authorize_delivery_for_peer(
     let decision = match pulse_core::routing::check_route(&graph, caller_idx, target_idx) {
         Ok(d) => d,
         Err(pulse_core::CoreError::AccessDenied) => {
+            let code = if is_withheld_same_uid_grant() {
+                DeliveryRefusalCode::IsolationRequired
+            } else {
+                DeliveryRefusalCode::AccessDenied
+            };
             return deny_delivery(
                 Some(caller_seat),
                 target,
                 request_id,
                 current.active_generation,
                 rev_epoch,
-                DeliveryRefusalCode::AccessDenied,
+                code,
             );
         }
         Err(pulse_core::CoreError::RouteDenied) => {
@@ -1360,13 +1733,12 @@ pub fn authorize_delivery_for_peer(
             caller_rec.contours.iter().map(String::as_str).collect();
         let target_contours: BTreeSet<&str> =
             target_rec.contours.iter().map(String::as_str).collect();
-        let crosses_contour = caller_contours.is_empty()
-            || target_contours.is_empty()
-            || !target_contours.is_subset(&caller_contours);
-        let restricted_target = target_isolated
-            || crosses_contour
-            || matches!(target_rec.class, SeatClass::Guest | SeatClass::Gateway);
-        if restricted_target {
+        if is_restricted_for_same_uid_lead(
+            &caller_contours,
+            &target_contours,
+            target_rec.class,
+            target_isolated,
+        ) {
             return deny_delivery(
                 Some(caller_seat),
                 target,
@@ -1627,6 +1999,237 @@ mod tests {
         assert_eq!(
             unknown.refusal_code,
             Some(DeliveryRefusalCode::CallerUnknown)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn multi_uid_all_execution_classes_visibility_and_delivery()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let base = std::fs::canonicalize(std::env::temp_dir())?;
+        let dir = base.join(format!("pulse-unit-classes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+
+        let topo = TopologyExport {
+            schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
+            generation: 1,
+            seats: vec![
+                TopologySeat {
+                    id: "seat-root".to_string(),
+                    supervisor: None,
+                    class: SeatClass::Operator,
+                },
+                TopologySeat {
+                    id: "seat-coop".to_string(),
+                    supervisor: Some("seat-root".to_string()),
+                    class: SeatClass::Lead,
+                },
+                TopologySeat {
+                    id: "seat-iso".to_string(),
+                    supervisor: Some("seat-root".to_string()),
+                    class: SeatClass::Lead,
+                },
+                TopologySeat {
+                    id: "seat-restricted".to_string(),
+                    supervisor: Some("seat-root".to_string()),
+                    class: SeatClass::Worker,
+                },
+                TopologySeat {
+                    id: "seat-hidden".to_string(),
+                    supervisor: Some("seat-root".to_string()),
+                    class: SeatClass::Worker,
+                },
+                TopologySeat {
+                    id: "seat-gw".to_string(),
+                    supervisor: Some("seat-root".to_string()),
+                    class: SeatClass::Gateway,
+                },
+                TopologySeat {
+                    id: "seat-guest".to_string(),
+                    supervisor: Some("seat-root".to_string()),
+                    class: SeatClass::Guest,
+                },
+            ],
+        };
+        let mut contours = BTreeMap::new();
+        contours.insert(
+            "contour-core".to_string(),
+            vec![
+                "seat-root".to_string(),
+                "seat-coop".to_string(),
+                "seat-iso".to_string(),
+            ],
+        );
+        contours.insert(
+            "contour-restricted".to_string(),
+            vec!["seat-restricted".to_string(), "seat-hidden".to_string()],
+        );
+        contours.insert("contour-guest".to_string(), vec!["seat-guest".to_string()]);
+
+        let policy = PulsePolicy {
+            schema: SCHEMA_PULSE_POLICY.to_string(),
+            policy_generation: 1,
+            revoked: vec![],
+            contours,
+            domains: BTreeMap::new(),
+            tools: BTreeMap::new(),
+            grants: vec![
+                GrantEntry {
+                    from: "seat-coop".to_string(),
+                    to: "seat-root".to_string(),
+                    observe: true,
+                    message: true,
+                },
+                GrantEntry {
+                    from: "seat-coop".to_string(),
+                    to: "seat-restricted".to_string(),
+                    observe: true,
+                    message: true,
+                },
+                GrantEntry {
+                    from: "seat-iso".to_string(),
+                    to: "seat-root".to_string(),
+                    observe: true,
+                    message: true,
+                },
+                GrantEntry {
+                    from: "seat-iso".to_string(),
+                    to: "seat-restricted".to_string(),
+                    observe: true,
+                    message: true,
+                },
+                GrantEntry {
+                    from: "seat-restricted".to_string(),
+                    to: "seat-root".to_string(),
+                    observe: true,
+                    message: true,
+                },
+                GrantEntry {
+                    from: "seat-hidden".to_string(),
+                    to: "seat-root".to_string(),
+                    observe: true,
+                    message: true,
+                },
+                GrantEntry {
+                    from: "seat-gw".to_string(),
+                    to: "seat-root".to_string(),
+                    observe: true,
+                    message: true,
+                },
+                GrantEntry {
+                    from: "seat-guest".to_string(),
+                    to: "seat-gw".to_string(),
+                    observe: true,
+                    message: true,
+                },
+            ],
+            gateways: vec![GatewayBinding {
+                guest: "seat-guest".to_string(),
+                gateway: "seat-gw".to_string(),
+                alias: "gw-public".to_string(),
+            }],
+            principals: vec![
+                PrincipalBinding {
+                    uid: 7001,
+                    seat: "seat-root".to_string(),
+                    execution_class: ExecutionClass::Owner,
+                },
+                PrincipalBinding {
+                    uid: 7002,
+                    seat: "seat-coop".to_string(),
+                    execution_class: ExecutionClass::SameUidLead,
+                },
+                PrincipalBinding {
+                    uid: 7003,
+                    seat: "seat-iso".to_string(),
+                    execution_class: ExecutionClass::IsolatedWorker,
+                },
+                PrincipalBinding {
+                    uid: 7004,
+                    seat: "seat-restricted".to_string(),
+                    execution_class: ExecutionClass::IsolatedWorker,
+                },
+                PrincipalBinding {
+                    uid: 7005,
+                    seat: "seat-hidden".to_string(),
+                    execution_class: ExecutionClass::IsolatedWorker,
+                },
+                PrincipalBinding {
+                    uid: 7006,
+                    seat: "seat-gw".to_string(),
+                    execution_class: ExecutionClass::IsolatedWorker,
+                },
+                PrincipalBinding {
+                    uid: 7007,
+                    seat: "seat-guest".to_string(),
+                    execution_class: ExecutionClass::Guest,
+                },
+            ],
+        };
+
+        let topo_path = dir.join("topology.json");
+        let pol_path = dir.join("policy.toml");
+        let store_path = dir.join("store");
+        std::fs::write(&topo_path, serde_json::to_vec_pretty(&topo)?)?;
+        std::fs::write(&pol_path, toml::to_string_pretty(&policy)?)?;
+        std::fs::set_permissions(&pol_path, std::fs::Permissions::from_mode(0o600))?;
+        compile_store(&topo_path, &pol_path, &store_path)?;
+
+        // SameUidLead (uid 7002): restricted seat withheld from BOTH directory view AND delivery;
+        // ungranted hidden seat returns AccessDenied (zero existence oracle).
+        let coop_uid = VerifiedPeerUid::from_test_uid(7002);
+        let coop_view = load_seat_from_store(&store_path, coop_uid)?;
+        assert_eq!(coop_view.caller.trust_boundary, "same_uid_cooperative");
+        assert!(!coop_view.caller.adversarial_isolation);
+        assert!(!coop_view.peers.iter().any(|p| p.seat == "seat-restricted"));
+        assert!(!coop_view.guide_block.contains("seat-restricted"));
+        assert_eq!(
+            authorize_delivery_for_peer(&store_path, coop_uid, "seat-restricted", "r1")
+                .refusal_code,
+            Some(DeliveryRefusalCode::IsolationRequired)
+        );
+        assert_eq!(
+            authorize_delivery_for_peer(&store_path, coop_uid, "seat-hidden", "r2").refusal_code,
+            Some(DeliveryRefusalCode::AccessDenied)
+        );
+        assert!(authorize_delivery_for_peer(&store_path, coop_uid, "seat-root", "r3").permitted);
+
+        // IsolatedWorker (uid 7003): distinct UID CAN discover & deliver to granted cross-contour seat,
+        // while ungranted seat-hidden remains denied.
+        let iso_uid = VerifiedPeerUid::from_test_uid(7003);
+        let iso_view = load_seat_from_store(&store_path, iso_uid)?;
+        assert_eq!(iso_view.caller.trust_boundary, "os_uid_isolated");
+        assert!(iso_view.caller.adversarial_isolation);
+        assert!(iso_view.peers.iter().any(|p| p.seat == "seat-restricted"));
+        assert!(iso_view.guide_block.contains("seat-restricted"));
+        assert!(!iso_view.peers.iter().any(|p| p.seat == "seat-hidden"));
+        let iso_ok = authorize_delivery_for_peer(&store_path, iso_uid, "seat-restricted", "r4");
+        assert!(iso_ok.permitted);
+        assert_eq!(iso_ok.mode, Some(crate::schema::WireRouteMode::AskPeer));
+        assert_eq!(
+            authorize_delivery_for_peer(&store_path, iso_uid, "seat-hidden", "r5").refusal_code,
+            Some(DeliveryRefusalCode::AccessDenied)
+        );
+
+        // Guest (uid 7007): sees only public gateway alias, zero peers, delivers only to alias.
+        let guest_uid = VerifiedPeerUid::from_test_uid(7007);
+        let guest_view = load_seat_from_store(&store_path, guest_uid)?;
+        assert_eq!(guest_view.caller.trust_boundary, "os_uid_guest");
+        assert!(guest_view.caller.adversarial_isolation);
+        assert!(guest_view.peers.is_empty());
+        assert_eq!(
+            guest_view.gateway.as_ref().map(|g| g.alias.as_str()),
+            Some("gw-public")
+        );
+        assert!(authorize_delivery_for_peer(&store_path, guest_uid, "gw-public", "r6").permitted);
+        assert_eq!(
+            authorize_delivery_for_peer(&store_path, guest_uid, "seat-gw", "r7").refusal_code,
+            Some(DeliveryRefusalCode::AccessDenied)
         );
 
         let _ = std::fs::remove_dir_all(&dir);

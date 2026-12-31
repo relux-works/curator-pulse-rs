@@ -3,8 +3,10 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Component, Path};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use crate::error::AppError;
 
@@ -434,6 +436,23 @@ impl DirHandle {
         Ok(buf)
     }
 
+    pub fn stage_file_synced(
+        &self,
+        tmp_name: &str,
+        bytes: &[u8],
+        mode: libc::mode_t,
+    ) -> Result<(), AppError> {
+        let tmp = validate_single_component(tmp_name)?;
+        let owned = openat_create_exclusive(self.fd.as_raw_fd(), &tmp, mode)?;
+        let mut file = File::from(owned);
+        if file.write_all(bytes).is_err() || file.sync_all().is_err() {
+            drop(file);
+            let _ = unlinkat_raw(self.fd.as_raw_fd(), &tmp, 0, true);
+            return Err(AppError::AtomicPublishFailed);
+        }
+        Ok(())
+    }
+
     pub fn write_file_atomic(
         &self,
         name: &str,
@@ -459,6 +478,45 @@ impl DirHandle {
             return Err(AppError::AtomicPublishFailed);
         }
         fsync_fd(self.fd.as_raw_fd())
+    }
+
+    #[allow(unsafe_code)]
+    pub fn list_entry_names(&self) -> Result<Vec<String>, AppError> {
+        let dup_fd = unsafe { libc::fcntl(self.fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+        if dup_fd < 0 {
+            return Err(AppError::InputCustody);
+        }
+        let dirp = unsafe { libc::fdopendir(dup_fd) };
+        if dirp.is_null() {
+            let _ = unsafe { libc::close(dup_fd) };
+            return Err(AppError::InputCustody);
+        }
+
+        let mut names = Vec::new();
+        loop {
+            let ent = unsafe { libc::readdir(dirp) };
+            if ent.is_null() {
+                break;
+            }
+            let name_cstr = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+            if name_cstr == c"." || name_cstr == c".." {
+                continue;
+            }
+            if let Ok(s) = name_cstr.to_str() {
+                names.push(s.to_string());
+            }
+        }
+        let _ = unsafe { libc::closedir(dirp) };
+        names.sort();
+        Ok(names)
+    }
+
+    pub fn is_subdir_entry(&self, name: &str) -> Result<bool, AppError> {
+        let comp = validate_single_component(name)?;
+        let Some(st) = fstatat_nofollow_opt(self.fd.as_raw_fd(), &comp)? else {
+            return Ok(false);
+        };
+        Ok((st.st_mode & libc::S_IFMT) == libc::S_IFDIR)
     }
 
     pub fn rename_entry(&self, from: &str, to: &str) -> Result<(), AppError> {
@@ -630,4 +688,131 @@ pub fn verify_socket_path_custody(path: &Path) -> Result<(), AppError> {
         return Err(AppError::InputCustody);
     }
     Ok(())
+}
+
+/// Wait via `poll(2)` until `fd` is ready for reading (`want_write = false`) or
+/// writing (`want_write = true`), strictly bounded by `io_deadline`.
+#[allow(unsafe_code)]
+pub fn poll_fd_ready(fd: RawFd, want_write: bool, io_deadline: Instant) -> bool {
+    let events = if want_write {
+        libc::POLLOUT
+    } else {
+        libc::POLLIN
+    };
+    loop {
+        let Some(rem) = io_deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        let timeout_ms = libc::c_int::try_from(rem.as_millis()).unwrap_or(libc::c_int::MAX);
+        let mut pfd = libc::pollfd {
+            fd,
+            events,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
+        if rc > 0 {
+            if (pfd.revents & libc::POLLNVAL) != 0 {
+                return false;
+            }
+            if want_write {
+                return (pfd.revents & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP)) != 0;
+            }
+            return (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0;
+        }
+        if rc == 0 {
+            return false;
+        }
+        if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return false;
+    }
+}
+
+/// Connect a non-blocking, close-on-exec local Unix stream socket strictly
+/// bounded by `io_deadline`. Verifies `SO_ERROR == 0` when connect completes
+/// asynchronously via `poll(POLLOUT)`.
+#[allow(unsafe_code)]
+pub fn connect_unix_nonblocking(path: &Path, io_deadline: Instant) -> Result<UnixStream, AppError> {
+    if Instant::now() >= io_deadline {
+        return Err(AppError::IoFailed);
+    }
+    let path_bytes = path.as_os_str().as_bytes();
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if path_bytes.is_empty()
+        || path_bytes.contains(&0)
+        || path_bytes.len() >= addr.sun_path.len()
+    {
+        return Err(AppError::InputCustody);
+    }
+
+    let family = libc::sa_family_t::try_from(libc::AF_UNIX).map_err(|_| AppError::IoFailed)?;
+    addr.sun_family = family;
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            path_bytes.as_ptr(),
+            addr.sun_path.as_mut_ptr().cast::<u8>(),
+            path_bytes.len(),
+        );
+    }
+    let addr_len = std::mem::offset_of!(libc::sockaddr_un, sun_path) + path_bytes.len() + 1;
+    #[cfg(target_os = "macos")]
+    {
+        addr.sun_len = u8::try_from(addr_len).map_err(|_| AppError::InputCustody)?;
+    }
+    let socklen = libc::socklen_t::try_from(addr_len).map_err(|_| AppError::InputCustody)?;
+
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return Err(AppError::IoFailed);
+    }
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+
+    if unsafe { libc::fcntl(owned.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(AppError::IoFailed);
+    }
+    let fl = unsafe { libc::fcntl(owned.as_raw_fd(), libc::F_GETFL, 0) };
+    if fl < 0
+        || unsafe { libc::fcntl(owned.as_raw_fd(), libc::F_SETFL, fl | libc::O_NONBLOCK) } < 0
+    {
+        return Err(AppError::IoFailed);
+    }
+
+    let rc = unsafe {
+        libc::connect(
+            owned.as_raw_fd(),
+            (&raw const addr).cast::<libc::sockaddr>(),
+            socklen,
+        )
+    };
+    if rc != 0 {
+        let errno = std::io::Error::last_os_error().raw_os_error();
+        let in_progress = errno == Some(libc::EINPROGRESS)
+            || errno == Some(libc::EWOULDBLOCK)
+            || errno == Some(libc::EAGAIN);
+        if !in_progress {
+            return Err(AppError::IoFailed);
+        }
+        if !poll_fd_ready(owned.as_raw_fd(), true, io_deadline) {
+            return Err(AppError::IoFailed);
+        }
+        let mut so_err: libc::c_int = 0;
+        let expected_len = libc::socklen_t::try_from(std::mem::size_of::<libc::c_int>())
+            .map_err(|_| AppError::IoFailed)?;
+        let mut len = expected_len;
+        let gso = unsafe {
+            libc::getsockopt(
+                owned.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_ERROR,
+                (&raw mut so_err).cast::<libc::c_void>(),
+                &raw mut len,
+            )
+        };
+        if gso != 0 || len != expected_len || so_err != 0 {
+            return Err(AppError::IoFailed);
+        }
+    }
+
+    Ok(UnixStream::from(owned))
 }

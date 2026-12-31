@@ -1,16 +1,18 @@
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::custody::verify_socket_path_custody;
+use crate::custody::{connect_unix_nonblocking, poll_fd_ready, verify_socket_path_custody};
 use crate::schema::{
     DirectoryView, MAX_READINESS_FRAME_BYTES, MAX_READINESS_TARGETS, PROTOCOL_READINESS_PROBE,
     Readiness, ReadinessProbeRequest, ReadinessProbeResponse, label_from_str,
 };
 
 pub const READINESS_DEADLINE: Duration = Duration::from_millis(25);
+const IO_WAKE_MARGIN: Duration = Duration::from_millis(3);
+const IO_MARGIN_THRESHOLD: Duration = Duration::from_millis(5);
 
 fn unknown_map(targets: &[String]) -> BTreeMap<String, Readiness> {
     targets
@@ -19,17 +21,11 @@ fn unknown_map(targets: &[String]) -> BTreeMap<String, Readiness> {
         .collect()
 }
 
-fn remaining(deadline: Instant) -> Option<Duration> {
-    deadline
-        .checked_duration_since(Instant::now())
-        .filter(|d| !d.is_zero())
-}
-
 /// Probe advisory peer readiness over a local Unix domain socket under one
 /// single monotonic `25 ms` wall-clock deadline captured BEFORE custody,
-/// connect, write, or read. Fails closed to `Readiness::Unknown` on any
-/// error, timeout, oversized frame, or malformed response without ever adding
-/// unlisted seats.
+/// non-blocking connect, write, read, and JSON decoding. Fails closed to
+/// `Readiness::Unknown` on any error, timeout, oversized frame, or malformed
+/// response without ever adding unlisted seats.
 pub fn probe_readiness(sock_path: &Path, targets: &[String]) -> BTreeMap<String, Readiness> {
     probe_readiness_with_budget(sock_path, targets, READINESS_DEADLINE)
 }
@@ -39,7 +35,13 @@ pub fn probe_readiness_with_budget(
     targets: &[String],
     budget: Duration,
 ) -> BTreeMap<String, Readiness> {
-    let deadline = Instant::now() + budget;
+    let start = Instant::now();
+    let hard_deadline = start + budget;
+    let io_deadline = if budget > IO_MARGIN_THRESHOLD {
+        start + budget.saturating_sub(IO_WAKE_MARGIN)
+    } else {
+        hard_deadline
+    };
     let mut result = unknown_map(targets);
 
     let bounded_targets: Vec<String> = targets
@@ -64,35 +66,38 @@ pub fn probe_readiness_with_budget(
         return result;
     }
 
-    if remaining(deadline).is_none() || verify_socket_path_custody(sock_path).is_err() {
+    if Instant::now() >= io_deadline || verify_socket_path_custody(sock_path).is_err() {
         return result;
     }
 
-    if remaining(deadline).is_none() {
-        return result;
-    }
-    let Ok(mut stream) = UnixStream::connect(sock_path) else {
+    let Ok(mut stream) = connect_unix_nonblocking(sock_path, io_deadline) else {
         return result;
     };
+    let fd = stream.as_raw_fd();
 
-    let Some(rem_write) = remaining(deadline) else {
-        return result;
-    };
-    if stream.set_write_timeout(Some(rem_write)).is_err()
-        || stream.write_all(&req_bytes).is_err()
-        || stream.flush().is_err()
-    {
-        return result;
+    let mut written = 0usize;
+    while written < req_bytes.len() {
+        if Instant::now() >= io_deadline {
+            return result;
+        }
+        match stream.write(&req_bytes[written..]) {
+            Ok(0) => return result,
+            Ok(n) => written += n,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                if !poll_fd_ready(fd, true, io_deadline) {
+                    return result;
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return result,
+        }
     }
 
     let mut resp_buf = Vec::with_capacity(256);
     let mut chunk = [0u8; 256];
     let mut found_newline = false;
     loop {
-        let Some(rem_read) = remaining(deadline) else {
-            return result;
-        };
-        if stream.set_read_timeout(Some(rem_read)).is_err() {
+        if Instant::now() >= io_deadline {
             return result;
         }
         match stream.read(&mut chunk) {
@@ -108,6 +113,12 @@ pub fn probe_readiness_with_budget(
                     return result;
                 }
             }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                if !poll_fd_ready(fd, false, io_deadline) {
+                    return result;
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(_) => return result,
         }
     }
@@ -115,7 +126,7 @@ pub fn probe_readiness_with_budget(
     if !found_newline
         || resp_buf.is_empty()
         || resp_buf.len() > MAX_READINESS_FRAME_BYTES
-        || Instant::now() > deadline
+        || Instant::now() > hard_deadline
     {
         return result;
     }
@@ -123,7 +134,7 @@ pub fn probe_readiness_with_budget(
     let Ok(parsed) = serde_json::from_slice::<ReadinessProbeResponse>(&resp_buf) else {
         return result;
     };
-    if parsed.protocol != PROTOCOL_READINESS_PROBE {
+    if parsed.protocol != PROTOCOL_READINESS_PROBE || Instant::now() > hard_deadline {
         return result;
     }
 
@@ -133,6 +144,10 @@ pub fn probe_readiness_with_budget(
         {
             *slot = status;
         }
+    }
+
+    if Instant::now() > hard_deadline {
+        return unknown_map(targets);
     }
 
     result

@@ -1,18 +1,21 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use proptest::prelude::*;
 use pulse_cli::compiler::{
-    build_compiled_policy, compile_store, load_and_verify_view, revoke_seat, route_from_view,
+    authorize_delivery_for_peer, build_compiled_policy, compile_store, load_and_verify_view,
+    load_seat_from_store, reconcile_store, revoke_seat, route_from_view,
 };
 use pulse_cli::error::AppError;
+use pulse_cli::peercred::VerifiedPeerUid;
 use pulse_cli::schema::{
-    ExecutionClass, GatewayBinding, GrantEntry, MAX_POLICY_FILE_BYTES, PrincipalBinding,
-    PulsePolicy, SCHEMA_PULSE_POLICY, SCHEMA_STORE_CURRENT, SCHEMA_TOPOLOGY_EXPORT, SeatClass,
-    StoreCurrent, TopologyExport, TopologySeat, WireRouteMode,
+    ExecutionClass, GatewayBinding, GrantEntry, MAX_GENERATION_META_BYTES, MAX_POLICY_FILE_BYTES,
+    PrincipalBinding, PulsePolicy, SCHEMA_PULSE_POLICY, SCHEMA_STORE_CURRENT,
+    SCHEMA_TOPOLOGY_EXPORT, SeatClass, StoreCurrent, TopologyExport, TopologySeat, WireRouteMode,
 };
 use pulse_core::{MAX_GUIDE_BYTES, MAX_GUIDE_PEERS, NO_SEAT};
 
@@ -881,6 +884,289 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
     assert_eq!(
         compile_store(&topo1_path, &pol1_path, &store_path).err(),
         Some(AppError::GenerationRollback)
+    );
+
+    Ok(())
+}
+
+#[test]
+fn cp_pol_dense_64x64_meta_publish_and_readback() -> Result<(), Box<dyn std::error::Error>> {
+    use std::fmt::Write as _;
+
+    let scratch = ScratchDir::new("dense64")?;
+    let (sock_a, _sock_b) = UnixStream::pair()?;
+    let peer = VerifiedPeerUid::from_unix_stream(&sock_a)?;
+    let my_uid = peer.as_raw();
+
+    // Dense 64-seat topology with all 64 * 63 = 4,032 directed grants using compact TOML
+    // within MAX_POLICY_FILE_BYTES (256 KiB) and compact meta.json within MAX_GENERATION_META_BYTES (512 KiB).
+    let mut seats = Vec::with_capacity(64);
+    for i in 0..64usize {
+        seats.push(TopologySeat {
+            id: format!("s{i:02}"),
+            supervisor: if i == 0 {
+                None
+            } else {
+                Some("s00".to_string())
+            },
+            class: if i == 0 {
+                SeatClass::Operator
+            } else if i == 1 {
+                SeatClass::Lead
+            } else {
+                SeatClass::Worker
+            },
+        });
+    }
+    let topo = TopologyExport {
+        schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
+        generation: 1,
+        seats,
+    };
+
+    let mut toml_buf = String::with_capacity(210_000);
+    toml_buf.push_str("schema = \"pulse-policy/v1\"\npolicy_generation = 1\nrevoked = []\n");
+    toml_buf.push_str("grants = [\n");
+    let mut grant_count = 0usize;
+    for i in 0..64usize {
+        for j in 0..64usize {
+            if i == j {
+                continue;
+            }
+            grant_count += 1;
+            let _ = writeln!(
+                toml_buf,
+                "{{from=\"s{i:02}\",to=\"s{j:02}\",observe=true,message=true}},"
+            );
+        }
+    }
+    assert_eq!(grant_count, 4_032);
+    toml_buf.push_str("]\n");
+    toml_buf.push_str("principals = [\n");
+    let _ = writeln!(
+        toml_buf,
+        "{{uid={},seat=\"s00\",execution_class=\"owner\"}},",
+        my_uid.wrapping_add(1000)
+    );
+    let _ = writeln!(
+        toml_buf,
+        "{{uid={my_uid},seat=\"s01\",execution_class=\"isolated_worker\"}},"
+    );
+    for i in 2..64usize {
+        let uid = my_uid.wrapping_add(1000 + u32::try_from(i)?);
+        let _ = writeln!(
+            toml_buf,
+            "{{uid={uid},seat=\"s{i:02}\",execution_class=\"isolated_worker\"}},"
+        );
+    }
+    toml_buf.push_str("]\n");
+    assert!(toml_buf.len() <= MAX_POLICY_FILE_BYTES);
+
+    let topo_path = scratch.path().join("topo-dense.json");
+    let pol_path = scratch.path().join("pol-dense.toml");
+    let store_path = scratch.path().join("store");
+    write_mode(&topo_path, &serde_json::to_vec(&topo)?, 0o600)?;
+    write_mode(&pol_path, toml_buf.as_bytes(), 0o600)?;
+
+    let summary = compile_store(&topo_path, &pol_path, &store_path)?;
+    assert_eq!(summary.active_generation, 1);
+    assert_eq!(summary.seat_count, 64);
+
+    let meta_bytes = fs::read(store_path.join("generations/gen-00000001/meta.json"))?;
+    assert!(meta_bytes.len() <= MAX_GENERATION_META_BYTES);
+
+    let view = load_seat_from_store(&store_path, peer)?;
+    assert_eq!(view.caller.seat, "s01");
+    assert_eq!(view.visible_peer_count, 62);
+    assert!(view.guide_peers_truncated);
+
+    let static_view = load_and_verify_view(&store_path.join("principals/s01/view.json"))?;
+    assert_eq!(static_view, view);
+
+    let dec = authorize_delivery_for_peer(&store_path, peer, "s63", "req-dense-64x64");
+    assert!(dec.permitted);
+    assert_eq!(dec.mode, Some(WireRouteMode::AskPeer));
+    assert_eq!(dec.bound_generation, 1);
+
+    Ok(())
+}
+
+#[test]
+fn cp_pol_post_staging_fault_preserves_prior_generation() -> Result<(), Box<dyn std::error::Error>>
+{
+    let scratch = ScratchDir::new("fault-stage")?;
+    let store_path = scratch.path().join("store");
+    let (topo1, pol1) = normative_spec001_fixtures();
+    let topo1_path = scratch.path().join("topo1.json");
+    let pol1_path = scratch.path().join("pol1.toml");
+    write_mode(&topo1_path, &serde_json::to_vec_pretty(&topo1)?, 0o600)?;
+    write_mode(&pol1_path, toml::to_string_pretty(&pol1)?.as_bytes(), 0o600)?;
+    compile_store(&topo1_path, &pol1_path, &store_path)?;
+
+    // Snapshot exact committed Gen 1 state
+    let gen1_cur = fs::read(store_path.join("current.json"))?;
+    let gen1_rev = fs::read(store_path.join("revocations.json"))?;
+    let gen1_alpha = fs::read(store_path.join("principals/seat-alpha/view.json"))?;
+    let gen1_guest = fs::read(store_path.join("principals/seat-guest/view.json"))?;
+
+    // Inject a colliding regular file at principals/seat-beta so Gen 2 fails DURING
+    // principal staging (after generations/gen-00000002 is staged!).
+    let collide_path = store_path.join("principals/seat-beta");
+    write_mode(&collide_path, b"blocker", 0o400)?;
+
+    let mut topo2 = topo1.clone();
+    topo2.generation = 2;
+    topo2.seats.push(TopologySeat {
+        id: "seat-beta".to_string(),
+        supervisor: Some("seat-root".to_string()),
+        class: SeatClass::Worker,
+    });
+    let mut pol2 = pol1.clone();
+    pol2.policy_generation = 2;
+    pol2.grants.push(GrantEntry {
+        from: "seat-beta".to_string(),
+        to: "seat-root".to_string(),
+        observe: true,
+        message: true,
+    });
+    pol2.grants.push(GrantEntry {
+        from: "seat-alpha".to_string(),
+        to: "seat-beta".to_string(),
+        observe: true,
+        message: true,
+    });
+    let topo2_path = scratch.path().join("topo2.json");
+    let pol2_path = scratch.path().join("pol2.toml");
+    write_mode(&topo2_path, &serde_json::to_vec_pretty(&topo2)?, 0o600)?;
+    write_mode(&pol2_path, toml::to_string_pretty(&pol2)?.as_bytes(), 0o600)?;
+
+    assert!(compile_store(&topo2_path, &pol2_path, &store_path).is_err());
+
+    // Gen 1 current.json, revocations.json, and EVERY Gen 1 principal view remain bit-for-bit identical!
+    assert_eq!(fs::read(store_path.join("current.json"))?, gen1_cur);
+    assert_eq!(fs::read(store_path.join("revocations.json"))?, gen1_rev);
+    assert_eq!(
+        fs::read(store_path.join("principals/seat-alpha/view.json"))?,
+        gen1_alpha
+    );
+    assert_eq!(
+        fs::read(store_path.join("principals/seat-guest/view.json"))?,
+        gen1_guest
+    );
+    assert!(!store_path.join("generations/gen-00000002").exists());
+    for entry in fs::read_dir(store_path.join("principals/seat-alpha"))? {
+        let name = entry?.file_name();
+        assert!(!name.to_string_lossy().contains(".tmp."));
+    }
+
+    // Removing the colliding blocker allows Gen 2 compile to succeed cleanly on retry
+    fs::set_permissions(&collide_path, fs::Permissions::from_mode(0o600))?;
+    fs::remove_file(&collide_path)?;
+    let s2 = compile_store(&topo2_path, &pol2_path, &store_path)?;
+    assert_eq!(s2.active_generation, 2);
+
+    Ok(())
+}
+
+#[test]
+fn cp_pol_crash_recovery_reconcile_store() -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = ScratchDir::new("crash-rec")?;
+    let store_path = scratch.path().join("store");
+    let (topo1, pol1) = normative_spec001_fixtures();
+    let topo1_path = scratch.path().join("topo1.json");
+    let pol1_path = scratch.path().join("pol1.toml");
+    write_mode(&topo1_path, &serde_json::to_vec_pretty(&topo1)?, 0o600)?;
+    write_mode(&pol1_path, toml::to_string_pretty(&pol1)?.as_bytes(), 0o600)?;
+    compile_store(&topo1_path, &pol1_path, &store_path)?;
+    let gen1_alpha = fs::read(store_path.join("principals/seat-alpha/view.json"))?;
+
+    // Publish Gen 2 adding seat-beta visible to seat-alpha
+    let mut topo2 = topo1;
+    topo2.generation = 2;
+    topo2.seats.push(TopologySeat {
+        id: "seat-beta".to_string(),
+        supervisor: Some("seat-root".to_string()),
+        class: SeatClass::Worker,
+    });
+    let mut pol2 = pol1;
+    pol2.policy_generation = 2;
+    pol2.grants.push(GrantEntry {
+        from: "seat-beta".to_string(),
+        to: "seat-root".to_string(),
+        observe: true,
+        message: true,
+    });
+    pol2.grants.push(GrantEntry {
+        from: "seat-alpha".to_string(),
+        to: "seat-beta".to_string(),
+        observe: true,
+        message: true,
+    });
+    let topo2_path = scratch.path().join("topo2.json");
+    let pol2_path = scratch.path().join("pol2.toml");
+    write_mode(&topo2_path, &serde_json::to_vec_pretty(&topo2)?, 0o600)?;
+    write_mode(&pol2_path, toml::to_string_pretty(&pol2)?.as_bytes(), 0o600)?;
+    compile_store(&topo2_path, &pol2_path, &store_path)?;
+
+    // Revoke seat-gw so we also verify reconcile_store NEVER loses live revocations
+    revoke_seat(&store_path, "seat-gw")?;
+
+    // Simulate interrupted post-commit crash state:
+    // - stale Gen 1 view in principals/seat-alpha/view.json
+    // - leftover .view.json.tmp.99999 and .current.json.tmp.99999
+    // - leftover removed principal directory principals/seat-stale/view.json
+    // - stale pre-revocation view overwritten into principals/seat-gw/view.json
+    write_mode(
+        &store_path.join("principals/seat-alpha/view.json"),
+        &gen1_alpha,
+        0o640,
+    )?;
+    write_mode(
+        &store_path.join("principals/seat-alpha/.view.json.tmp.99999.0"),
+        b"partial",
+        0o640,
+    )?;
+    write_mode(
+        &store_path.join(".current.json.tmp.99999.0"),
+        b"partial",
+        0o600,
+    )?;
+    fs::create_dir_all(store_path.join("principals/seat-stale"))?;
+    fs::set_permissions(
+        store_path.join("principals/seat-stale"),
+        fs::Permissions::from_mode(0o700),
+    )?;
+    write_mode(
+        &store_path.join("principals/seat-stale/view.json"),
+        &gen1_alpha,
+        0o640,
+    )?;
+    write_mode(
+        &store_path.join("principals/seat-gw/view.json"),
+        &gen1_alpha,
+        0o640,
+    )?;
+
+    // Reconcile recovers full consistency idempotently
+    reconcile_store(&store_path)?;
+    reconcile_store(&store_path)?;
+
+    let recovered_alpha =
+        load_and_verify_view(&store_path.join("principals/seat-alpha/view.json"))?;
+    assert!(recovered_alpha.peers.iter().any(|p| p.seat == "seat-beta"));
+    assert_eq!(
+        load_and_verify_view(&store_path.join("principals/seat-gw/view.json")).err(),
+        Some(AppError::Revoked)
+    );
+    let recovered_guest =
+        load_and_verify_view(&store_path.join("principals/seat-guest/view.json"))?;
+    assert!(recovered_guest.gateway.is_none());
+    assert!(!store_path.join("principals/seat-stale").exists());
+    assert!(!store_path.join(".current.json.tmp.99999.0").exists());
+    assert!(
+        !store_path
+            .join("principals/seat-alpha/.view.json.tmp.99999.0")
+            .exists()
     );
 
     Ok(())

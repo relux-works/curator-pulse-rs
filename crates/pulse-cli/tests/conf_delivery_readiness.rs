@@ -443,12 +443,55 @@ fn cp_deliv_003_advisory_readiness_25ms_deadline_and_unknown_fallback()
     });
 
     let targets = vec!["seat-beta".to_string()];
+    // Contractual readiness deadline is 25 ms (with 3 ms internal I/O wake margin);
+    // allow bounded 35 ms CI scheduler tolerance while verifying fail-closed Unknown.
     let started = Instant::now();
     let res = probe_readiness(&slow_sock, &targets);
     let elapsed = started.elapsed();
     assert_eq!(res.get("seat-beta"), Some(&Readiness::Unknown));
-    assert!(elapsed < Duration::from_millis(150));
+    assert!(
+        elapsed <= Duration::from_millis(35),
+        "stalled readiness exceeded 35 ms CI tolerance (25 ms contractual deadline): {elapsed:?}"
+    );
     let _ = server_slow.join();
+
+    // 2b. Slow-drip partial bytes without newline -> hits 25 ms deadline and returns Unknown
+    let drip_sock = scratch.path().join("dr.s");
+    let listener_drip = UnixListener::bind(&drip_sock)?;
+    fs::set_permissions(&drip_sock, fs::Permissions::from_mode(0o600))?;
+    let server_drip = thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener_drip.accept() {
+            for _ in 0..8 {
+                if stream.write_all(b"{").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    });
+    let drip_start = Instant::now();
+    let drip_res = probe_readiness(&drip_sock, &targets);
+    let drip_elapsed = drip_start.elapsed();
+    assert_eq!(drip_res.get("seat-beta"), Some(&Readiness::Unknown));
+    assert!(
+        drip_elapsed <= Duration::from_millis(35),
+        "slow-drip readiness exceeded 35 ms CI tolerance: {drip_elapsed:?}"
+    );
+    let _ = server_drip.join();
+
+    // 2c. Unaccepted listening socket (server never calls accept) -> non-blocking connect/read
+    // stays bounded by the 25 ms deadline and returns Unknown.
+    let unacc_sock = scratch.path().join("ua.s");
+    let _listener_unacc = UnixListener::bind(&unacc_sock)?;
+    fs::set_permissions(&unacc_sock, fs::Permissions::from_mode(0o600))?;
+    let unacc_start = Instant::now();
+    let unacc_res = probe_readiness(&unacc_sock, &targets);
+    let unacc_elapsed = unacc_start.elapsed();
+    assert_eq!(unacc_res.get("seat-beta"), Some(&Readiness::Unknown));
+    assert!(
+        unacc_elapsed <= Duration::from_millis(35),
+        "unaccepted socket readiness exceeded 35 ms CI tolerance: {unacc_elapsed:?}"
+    );
 
     // 3. Missing socket -> Unknown
     let missing_res = probe_readiness(&scratch.path().join("no-such.sock"), &targets);

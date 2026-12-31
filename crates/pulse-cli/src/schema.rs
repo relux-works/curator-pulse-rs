@@ -21,6 +21,7 @@ pub const SLOT_DIRECTORY: &str = "directory";
 pub const ROUTE_MODE_GATEWAY_ONLY: &str = "gateway_only";
 
 pub const MAX_POLICY_FILE_BYTES: usize = 262_144;
+pub const MAX_GENERATION_META_BYTES: usize = 512 * 1024;
 pub const MAX_ATTACH_STDIN_BYTES: usize = 65_536;
 pub const MAX_ATTACH_STDOUT_BYTES: usize = 65_536;
 pub const MAX_DELIVERY_ACK_BYTES: usize = 4_096;

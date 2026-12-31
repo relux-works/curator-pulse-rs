@@ -80,6 +80,11 @@ fn build_fixture(my_uid: u32, alpha_exec: ExecutionClass) -> (TopologyExport, Pu
                 class: SeatClass::Worker,
             },
             TopologySeat {
+                id: "seat-hidden".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Worker,
+            },
+            TopologySeat {
                 id: "seat-gw".to_string(),
                 supervisor: Some("seat-root".to_string()),
                 class: SeatClass::Gateway,
@@ -99,7 +104,7 @@ fn build_fixture(my_uid: u32, alpha_exec: ExecutionClass) -> (TopologyExport, Pu
     );
     contours.insert(
         "contour-restricted".to_string(),
-        vec!["seat-restricted".to_string()],
+        vec!["seat-restricted".to_string(), "seat-hidden".to_string()],
     );
     contours.insert("contour-guest".to_string(), vec!["seat-guest".to_string()]);
 
@@ -127,6 +132,12 @@ fn build_fixture(my_uid: u32, alpha_exec: ExecutionClass) -> (TopologyExport, Pu
             },
             GrantEntry {
                 from: "seat-restricted".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-hidden".to_string(),
                 to: "seat-root".to_string(),
                 observe: true,
                 message: true,
@@ -163,6 +174,11 @@ fn build_fixture(my_uid: u32, alpha_exec: ExecutionClass) -> (TopologyExport, Pu
             PrincipalBinding {
                 uid: my_uid.wrapping_add(102),
                 seat: "seat-restricted".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+            PrincipalBinding {
+                uid: my_uid.wrapping_add(105),
+                seat: "seat-hidden".to_string(),
                 execution_class: ExecutionClass::IsolatedWorker,
             },
             PrincipalBinding {
@@ -375,7 +391,9 @@ fn cp_auth_003_execution_class_isolation_and_ambiguous_denial()
     let peer = VerifiedPeerUid::from_unix_stream(&sock_a)?;
     let my_uid = peer.as_raw();
 
-    // 1. same_uid_lead discloses adversarial_isolation: false and refuses restricted cross-contour delivery
+    // 1. same_uid_lead discloses adversarial_isolation: false, withholds restricted
+    // directory discovery, refuses restricted cross-contour delivery (IsolationRequired),
+    // and keeps ungranted hidden seats indistinguishable (AccessDenied).
     let (topo, policy) = build_fixture(my_uid, ExecutionClass::SameUidLead);
     let topo_path = scratch.path().join("topo.json");
     let pol_path = scratch.path().join("pol.toml");
@@ -387,6 +405,13 @@ fn cp_auth_003_execution_class_isolation_and_ambiguous_denial()
     let view = load_seat_from_store(&store_same, peer)?;
     assert_eq!(view.caller.trust_boundary, "same_uid_cooperative");
     assert!(!view.caller.adversarial_isolation);
+    assert!(!view.peers.iter().any(|p| p.seat == "seat-restricted"));
+    assert!(!view.guide_block.contains("seat-restricted"));
+    assert_eq!(view.visible_peer_count, 0);
+
+    let static_same = load_and_verify_view(&store_same.join("principals/seat-alpha/view.json"))?;
+    assert!(!static_same.peers.iter().any(|p| p.seat == "seat-restricted"));
+    assert!(!static_same.guide_block.contains("seat-restricted"));
 
     let cross_contour = authorize_delivery_for_peer(&store_same, peer, "seat-restricted", "req-1");
     assert!(!cross_contour.permitted);
@@ -395,9 +420,40 @@ fn cp_auth_003_execution_class_isolation_and_ambiguous_denial()
         Some(DeliveryRefusalCode::IsolationRequired)
     );
 
+    let hidden_refusal = authorize_delivery_for_peer(&store_same, peer, "seat-hidden", "req-hid");
+    assert!(!hidden_refusal.permitted);
+    assert_eq!(
+        hidden_refusal.refusal_code,
+        Some(DeliveryRefusalCode::AccessDenied)
+    );
+
     // Same-contour cooperative delivery to owner succeeds when granted
     let same_contour = authorize_delivery_for_peer(&store_same, peer, "seat-root", "req-2");
     assert!(same_contour.permitted);
+
+    // 1b. OS-isolated worker with distinct UID CAN discover & deliver to granted cross-contour seat,
+    // while ungranted hidden seats remain denied.
+    let (topo_iso, pol_iso) = build_fixture(my_uid, ExecutionClass::IsolatedWorker);
+    let pol_iso_path = scratch.path().join("pol-iso.toml");
+    let store_iso = scratch.path().join("store-iso");
+    write_mode(&pol_iso_path, toml::to_string(&pol_iso)?.as_bytes(), 0o600)?;
+    compile_store(&topo_path, &pol_iso_path, &store_iso)?;
+    let _ = topo_iso;
+
+    let iso_view = load_seat_from_store(&store_iso, peer)?;
+    assert_eq!(iso_view.caller.trust_boundary, "os_uid_isolated");
+    assert!(iso_view.caller.adversarial_isolation);
+    assert!(iso_view.peers.iter().any(|p| p.seat == "seat-restricted"));
+    assert!(iso_view.guide_block.contains("seat-restricted"));
+    assert!(!iso_view.peers.iter().any(|p| p.seat == "seat-hidden"));
+    let iso_deliv = authorize_delivery_for_peer(&store_iso, peer, "seat-restricted", "req-iso");
+    assert!(iso_deliv.permitted);
+    let iso_hidden = authorize_delivery_for_peer(&store_iso, peer, "seat-hidden", "req-iso-hid");
+    assert!(!iso_hidden.permitted);
+    assert_eq!(
+        iso_hidden.refusal_code,
+        Some(DeliveryRefusalCode::AccessDenied)
+    );
 
     // 2. Duplicate UID across two isolated_worker/guest principals refuses CallerAmbiguous
     let mut dup_pol = policy.clone();
@@ -725,6 +781,72 @@ fn appsec_pentest_remediation_regressions() -> Result<(), Box<dyn std::error::Er
     revoke_seat(&store_path, "seat-gw")?;
     let guest_view_after = load_and_verify_view(&store_path.join("principals/seat-guest/view.json"))?;
     assert!(guest_view_after.gateway.is_none());
+
+    Ok(())
+}
+
+/// Optional real-OS distinct-UID UDS deployment acceptance harness.
+///
+/// Unprivileged single-UID developer/CI hosts cannot forge a distinct kernel
+/// `LOCAL_PEERCRED`/`SO_PEERCRED` UID without root/setuid elevation. When an
+/// operator/deployment host supplies `PULSE_MULTI_UID_PEER_CMD` (an executable
+/// running under a distinct OS UID `PULSE_MULTI_UID_PEER_UID` that connects to
+/// argv[1] and exits), this test verifies real cross-UID kernel peercred
+/// extraction, isolated view custody, and independent delivery authorization.
+#[test]
+fn distinct_uid_os_deployment_acceptance() -> Result<(), Box<dyn std::error::Error>> {
+    let (Some(helper_cmd), Some(peer_uid_str)) = (
+        std::env::var_os("PULSE_MULTI_UID_PEER_CMD"),
+        std::env::var_os("PULSE_MULTI_UID_PEER_UID"),
+    ) else {
+        // Honest unprivileged boundary: single-UID kernel cannot forge another UID.
+        return Ok(());
+    };
+
+    let expected_peer_uid: u32 = peer_uid_str.to_string_lossy().parse()?;
+    let my_uid = VerifiedPeerUid::from_current_process()?.as_raw();
+    assert_ne!(
+        expected_peer_uid, my_uid,
+        "deployment acceptance requires a distinct OS UID"
+    );
+
+    let scratch = ScratchDir::new("muid")?;
+    let sock_path = scratch.path().join("muid.s");
+    let listener = UnixListener::bind(&sock_path)?;
+    fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o660))?;
+
+    let (topo, mut policy) = build_fixture(expected_peer_uid, ExecutionClass::IsolatedWorker);
+    let synth_base = my_uid.max(expected_peer_uid).wrapping_add(1_000);
+    for (idx, binding) in policy.principals.iter_mut().enumerate() {
+        match binding.seat.as_str() {
+            "seat-root" => binding.uid = my_uid,
+            "seat-alpha" => binding.uid = expected_peer_uid,
+            _ => binding.uid = synth_base.wrapping_add(u32::try_from(idx)?),
+        }
+    }
+    let topo_path = scratch.path().join("topo.json");
+    let pol_path = scratch.path().join("pol.toml");
+    let store_path = scratch.path().join("store");
+    write_mode(&topo_path, &serde_json::to_vec(&topo)?, 0o600)?;
+    write_mode(&pol_path, toml::to_string(&policy)?.as_bytes(), 0o600)?;
+    compile_store(&topo_path, &pol_path, &store_path)?;
+
+    let mut child = Command::new(helper_cmd).arg(&sock_path).spawn()?;
+    let (stream, _) = listener.accept()?;
+    let peer = VerifiedPeerUid::from_unix_stream(&stream)?;
+    assert_eq!(peer.as_raw(), expected_peer_uid);
+    let _ = child.wait()?;
+
+    let view = load_seat_from_store(&store_path, peer)?;
+    assert_eq!(view.caller.seat, "seat-alpha");
+    assert!(view.caller.adversarial_isolation);
+    assert!(view.peers.iter().any(|p| p.seat == "seat-restricted"));
+
+    let ok = authorize_delivery_for_peer(&store_path, peer, "seat-restricted", "req-os-muid");
+    assert!(ok.permitted);
+    let denied = authorize_delivery_for_peer(&store_path, peer, "seat-hidden", "req-os-hid");
+    assert!(!denied.permitted);
+    assert_eq!(denied.refusal_code, Some(DeliveryRefusalCode::AccessDenied));
 
     Ok(())
 }
