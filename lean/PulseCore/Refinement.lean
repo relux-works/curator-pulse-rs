@@ -535,14 +535,20 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
           simp [h1', h1]
       rw [hsup_eq, bind_ok]
       simp only [bit_of_eq, bind_ok]
-      conv_lhs => dsimp only
+      let supVal := if raw_sup.val < g.seat_count.val ∧ raw_sup ≠ caller ∧
+        bitAt (effectiveObserveRaw g caller) raw_sup.val = true then raw_sup else types.NO_SEAT
+      let peerVal := (effectiveObserveRaw g caller &&& ~~~bitOfMask caller.val) &&& ~~~bitOfMask supVal.val
+      change (do
+        let (guide_peers, visible_peer_count, guide_peer_count) ← visibility.collect_guide_peers peerVal
+        ok (core.result.Result.Ok
+          { caller := caller, caller_is_guest := false, supervisor := supVal, gateway := types.NO_SEAT,
+            visible_mask := effectiveObserveRaw g caller, peer_mask := peerVal,
+            messageable_mask := effectiveMessageRaw g caller,
+            visible_peer_count := visible_peer_count,
+            peers_truncated := decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8),
+            guide_peers := guide_peers, guide_peer_count := guide_peer_count })) = _
       rw [collect_guide_peers_eq, bind_ok]
-      rcases hcp : collectPeersSpec
-          ((effectiveObserveRaw g caller &&& ~~~bitOfMask caller.val) &&&
-            ~~~bitOfMask (if raw_sup.val < g.seat_count.val ∧ raw_sup ≠ caller ∧
-              bitAt (effectiveObserveRaw g caller) raw_sup.val = true
-              then raw_sup else types.NO_SEAT).val)
-          (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0 with ⟨gp, vc, gc⟩
+      rcases hcp : collectPeersSpec peerVal (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0 with ⟨gp, vc, gc⟩
       rfl
     · simp only [↓reduceIte]
       rw [array_index_usize_ok g.gateway_target _ hidx, U8.cast_Usize_val_eq, bind_ok]
@@ -579,9 +585,29 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
         · have h1' : ¬ (gw < g.seat_count) := by rw [UScalar.lt_equiv]; exact h1
           simp [h1', h1]
       rw [hgw_eq, bind_ok]
-      conv_lhs => dsimp only
+      let gwVal := if gw.val < g.seat_count.val ∧ gw ≠ caller ∧ bitAt g.is_gateway gw.val = true ∧
+        bitAt g.revoked_mask gw.val = false ∧ bitAt (effectiveObserveRaw g caller) gw.val = true
+        then gw else types.NO_SEAT
+      change (do
+        let (supervisor, gateway, peer_mask) ← ok (types.NO_SEAT, gwVal, 0#u64)
+        let (guide_peers, visible_peer_count, guide_peer_count) ← visibility.collect_guide_peers peer_mask
+        ok (core.result.Result.Ok
+          { caller := caller, caller_is_guest := true, supervisor := supervisor, gateway := gateway,
+            visible_mask := effectiveObserveRaw g caller, peer_mask := peer_mask,
+            messageable_mask := effectiveMessageRaw g caller,
+            visible_peer_count := visible_peer_count,
+            peers_truncated := decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8),
+            guide_peers := guide_peers, guide_peer_count := guide_peer_count })) = _
       rw [bind_ok]
-      conv_lhs => dsimp only
+      change (do
+        let (guide_peers, visible_peer_count, guide_peer_count) ← visibility.collect_guide_peers 0#u64
+        ok (core.result.Result.Ok
+          { caller := caller, caller_is_guest := true, supervisor := types.NO_SEAT, gateway := gwVal,
+            visible_mask := effectiveObserveRaw g caller, peer_mask := 0#u64,
+            messageable_mask := effectiveMessageRaw g caller,
+            visible_peer_count := visible_peer_count,
+            peers_truncated := decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8),
+            guide_peers := guide_peers, guide_peer_count := guide_peer_count })) = _
       rw [collect_guide_peers_eq, bind_ok]
       rcases hcp : collectPeersSpec 0#u64 (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0 with ⟨gp, vc, gc⟩
       rfl
