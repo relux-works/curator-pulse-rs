@@ -540,13 +540,13 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
       let peerVal := (effectiveObserveRaw g caller &&& ~~~bitOfMask caller.val) &&& ~~~bitOfMask supVal.val
       change (do
         let (guide_peers, visible_peer_count, guide_peer_count) ← visibility.collect_guide_peers peerVal
-        ok (core.result.Result.Ok
-          { caller := caller, caller_is_guest := false, supervisor := supVal, gateway := types.NO_SEAT,
+        ok (core.result.Result.Ok (E := types.CoreError)
+          ({ caller := caller, caller_is_guest := false, supervisor := supVal, gateway := types.NO_SEAT,
             visible_mask := effectiveObserveRaw g caller, peer_mask := peerVal,
             messageable_mask := effectiveMessageRaw g caller,
             visible_peer_count := visible_peer_count,
             peers_truncated := decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8),
-            guide_peers := guide_peers, guide_peer_count := guide_peer_count })) = _
+            guide_peers := guide_peers, guide_peer_count := guide_peer_count } : types.ProjectedView))) = _
       rw [collect_guide_peers_eq, bind_ok]
       rcases hcp : collectPeersSpec peerVal (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0 with ⟨gp, vc, gc⟩
       rfl
@@ -591,23 +591,23 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
       change (do
         let (supervisor, gateway, peer_mask) ← ok (types.NO_SEAT, gwVal, 0#u64)
         let (guide_peers, visible_peer_count, guide_peer_count) ← visibility.collect_guide_peers peer_mask
-        ok (core.result.Result.Ok
-          { caller := caller, caller_is_guest := true, supervisor := supervisor, gateway := gateway,
+        ok (core.result.Result.Ok (E := types.CoreError)
+          ({ caller := caller, caller_is_guest := true, supervisor := supervisor, gateway := gateway,
             visible_mask := effectiveObserveRaw g caller, peer_mask := peer_mask,
             messageable_mask := effectiveMessageRaw g caller,
             visible_peer_count := visible_peer_count,
             peers_truncated := decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8),
-            guide_peers := guide_peers, guide_peer_count := guide_peer_count })) = _
+            guide_peers := guide_peers, guide_peer_count := guide_peer_count } : types.ProjectedView))) = _
       rw [bind_ok]
       change (do
         let (guide_peers, visible_peer_count, guide_peer_count) ← visibility.collect_guide_peers 0#u64
-        ok (core.result.Result.Ok
-          { caller := caller, caller_is_guest := true, supervisor := types.NO_SEAT, gateway := gwVal,
+        ok (core.result.Result.Ok (E := types.CoreError)
+          ({ caller := caller, caller_is_guest := true, supervisor := types.NO_SEAT, gateway := gwVal,
             visible_mask := effectiveObserveRaw g caller, peer_mask := 0#u64,
             messageable_mask := effectiveMessageRaw g caller,
             visible_peer_count := visible_peer_count,
             peers_truncated := decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8),
-            guide_peers := guide_peers, guide_peer_count := guide_peer_count })) = _
+            guide_peers := guide_peers, guide_peer_count := guide_peer_count } : types.ProjectedView))) = _
       rw [collect_guide_peers_eq, bind_ok]
       rcases hcp : collectPeersSpec 0#u64 (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0 with ⟨gp, vc, gc⟩
       rfl
