@@ -198,9 +198,6 @@ theorem bit_of_eq (idx : Std.U8) :
     have hlt' : idx.val < UScalarTy.U64.numBits := by
       rw [UScalarTy.U64_numBits_eq]; exact hlt
     rw [if_pos hlt']
-    congr 1
-    exact UScalar.eq_of_val_eq (by
-      simp only [UScalar.val, BitVec.shiftLeft_eq])
 
 theorem valid_seat_mask_eq (count : Std.U8) :
     types.valid_seat_mask count = ok (validSeatMask count.val) := by
@@ -232,7 +229,7 @@ theorem valid_seat_mask_eq (count : Std.U8) :
         change ((1#u64).bv.shiftLeft count.val).toNat = 2 ^ count.val
         rw [BitVec.shiftLeft_eq, BitVec.toNat_shiftLeft]
         have h1 : (1#u64).bv.toNat = 1 := rfl
-        rw [h1, Nat.shiftLeft_eq, Nat.one_mul, Nat.mod_eq_of_lt hpow_lt]
+        rw [h1, Nat.shiftLeft_eq, Nat.one_mul, UScalarTy.U64_numBits_eq, Nat.mod_eq_of_lt hpow_lt]
       have hpos : (1#u64).val ≤ s.val := by
         have h1 : (1#u64).val = 1 := rfl
         rw [h1, hsval]; exact Nat.two_pow_pos count.val
@@ -310,6 +307,7 @@ theorem effective_observe_mask_eq (g : types.PolicyGraph) (caller : Std.U8) :
         simp only [h1, hgw_lt, true_and, ↓reduceIte]
         by_cases hgw_ne : gw ≠ caller
         · have h2 : (gw != caller) = true := bne_iff_ne.mpr hgw_ne
+          have hgw_val_ne : gw.val ≠ caller.val := fun h => hgw_ne (UScalar.eq_of_val_eq h)
           simp only [h2, hgw_ne, true_and, ↓reduceIte]
           cases h3 : bitAt g.is_gateway gw.val
           · simp
@@ -320,10 +318,11 @@ theorem effective_observe_mask_eq (g : types.PolicyGraph) (caller : Std.U8) :
               rw [array_index_usize_ok g.observe_grants _ hidx, U8.cast_Usize_val_eq, bind_ok]
               cases h5 : bitAt (arrGet g.observe_grants caller.val) gw.val
               · simp
-              · simp [bit_of_eq]
+              · simp [hgw_val_ne]
         · have h2 : (gw != caller) = false := by
             simp [bne_iff_ne, hgw_ne]
-          simp [h2, hgw_ne]
+          have hgw_eq_c : gw = caller := Classical.not_not.mp hgw_ne
+          simp [h2, hgw_eq_c]
       · have h1 : ¬ (gw < g.seat_count) := by rw [UScalar.lt_equiv]; exact hgw_lt
         simp [h1, hgw_lt]
 
@@ -521,9 +520,8 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
       set raw_sup := arrGet g.supervisors caller.val
       have hsup_eq :
           (if raw_sup < g.seat_count then
-            if raw_sup != caller then do
-              let b ← types.has_bit (effectiveObserveRaw g caller) raw_sup
-              if b then ok raw_sup else ok types.NO_SEAT
+            if raw_sup != caller then
+              if bitAt (effectiveObserveRaw g caller) raw_sup.val = true then ok raw_sup else ok types.NO_SEAT
             else ok types.NO_SEAT
           else ok types.NO_SEAT) =
           ok (if raw_sup.val < g.seat_count.val ∧ raw_sup ≠ caller ∧
@@ -532,10 +530,11 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
         · have h1' : raw_sup < g.seat_count := UScalar.lt_imp _ _ h1
           simp only [h1', h1, true_and, ↓reduceIte]
           by_cases h2 : raw_sup ≠ caller
-          · simp only [bne_iff_ne.mpr h2, h2, true_and, ↓reduceIte, has_bit_eq, bind_ok]
-            cases bitAt (effectiveObserveRaw g caller) raw_sup.val <;> rfl
+          · simp only [bne_iff_ne.mpr h2, h2, true_and, ↓reduceIte]
+            cases bitAt (effectiveObserveRaw g caller) raw_sup.val <;> simp
           · have h2f : (raw_sup != caller) = false := by simp [bne_iff_ne, h2]
-            simp [h2f, h2]
+            have heqc : raw_sup = caller := Classical.not_not.mp h2
+            simp [h2f, heqc]
         · have h1' : ¬ (raw_sup < g.seat_count) := by rw [UScalar.lt_equiv]; exact h1
           simp [h1', h1]
       rw [hsup_eq, bind_ok]
@@ -546,14 +545,11 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
       set gw := arrGet g.gateway_target caller.val
       have hgw_eq :
           (if gw < g.seat_count then
-            if gw != caller then do
-              let b ← types.has_bit g.is_gateway gw
-              if b then do
-                let b1 ← types.has_bit g.revoked_mask gw
-                if b1 then ok (types.NO_SEAT, types.NO_SEAT)
+            if gw != caller then
+              if bitAt g.is_gateway gw.val = true then
+                if bitAt g.revoked_mask gw.val = true then ok (types.NO_SEAT, types.NO_SEAT)
                 else do
-                  let b2 ← types.has_bit (effectiveObserveRaw g caller) gw
-                  let i2 ← if b2 then ok gw else ok types.NO_SEAT
+                  let i2 ← if bitAt (effectiveObserveRaw g caller) gw.val = true then ok gw else ok types.NO_SEAT
                   ok (types.NO_SEAT, i2)
               else ok (types.NO_SEAT, types.NO_SEAT)
             else ok (types.NO_SEAT, types.NO_SEAT)
@@ -566,7 +562,7 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
         · have h1' : gw < g.seat_count := UScalar.lt_imp _ _ h1
           simp only [h1', h1, true_and, ↓reduceIte]
           by_cases h2 : gw ≠ caller
-          · simp only [bne_iff_ne.mpr h2, h2, true_and, ↓reduceIte, has_bit_eq, bind_ok]
+          · simp only [bne_iff_ne.mpr h2, h2, true_and, ↓reduceIte]
             cases h3 : bitAt g.is_gateway gw.val
             · simp
             · simp only [↓reduceIte, true_and]
@@ -575,7 +571,8 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
                 cases bitAt (effectiveObserveRaw g caller) gw.val <;> simp
               · simp
           · have h2f : (gw != caller) = false := by simp [bne_iff_ne, h2]
-            simp [h2f, h2]
+            have heqc : gw = caller := Classical.not_not.mp h2
+            simp [h2f, heqc]
         · have h1' : ¬ (gw < g.seat_count) := by rw [UScalar.lt_equiv]; exact h1
           simp [h1', h1]
       rw [hgw_eq, bind_ok]
