@@ -148,7 +148,9 @@ theorem has_bit_eq (mask : Std.U64) (idx : Std.U8) :
     have hshr : (mask >>> idx) = ok (UScalar.mk (ty := .U64) (mask.bv.ushiftRight idx.val)) := by
       change UScalar.shiftRight_UScalar mask idx = _
       unfold UScalar.shiftRight_UScalar UScalar.shiftRight
-      rw [UScalarTy.U64_numBits_eq, if_pos hlt]
+      have hlt' : idx.val < UScalarTy.U64.numBits := by
+        rw [UScalarTy.U64_numBits_eq]; exact hlt
+      rw [if_pos hlt']
     rw [hshr, bind_ok, lift_eq_ok, bind_ok]
     congr 1
     let x : Std.U64 := UScalar.mk (ty := .U64) (mask.bv.ushiftRight idx.val) &&& 1#u64
@@ -193,7 +195,9 @@ theorem bit_of_eq (idx : Std.U8) :
     simp only [hcond, hlt, ↓reduceIte]
     change UScalar.shiftLeft_UScalar 1#u64 idx = ok ⟨(1#u64).bv <<< idx.val⟩
     unfold UScalar.shiftLeft_UScalar UScalar.shiftLeft
-    rw [UScalarTy.U64_numBits_eq, if_pos hlt]
+    have hlt' : idx.val < UScalarTy.U64.numBits := by
+      rw [UScalarTy.U64_numBits_eq]; exact hlt
+    rw [if_pos hlt']
     congr 1
     exact UScalar.eq_of_val_eq (by
       simp only [UScalar.val, BitVec.shiftLeft_eq])
@@ -218,14 +222,16 @@ theorem valid_seat_mask_eq (count : Std.U8) :
           ok (UScalar.mk (ty := .U64) ((1#u64).bv.shiftLeft count.val)) := by
         change UScalar.shiftLeft_UScalar 1#u64 count = _
         unfold UScalar.shiftLeft_UScalar UScalar.shiftLeft
-        rw [UScalarTy.U64_numBits_eq, if_pos hlt]
+        have hlt' : count.val < UScalarTy.U64.numBits := by
+          rw [UScalarTy.U64_numBits_eq]; exact hlt
+        rw [if_pos hlt']
       rw [hshl, bind_ok]
       let s : Std.U64 := UScalar.mk (ty := .U64) ((1#u64).bv.shiftLeft count.val)
       have hpow_lt : 2 ^ count.val < 2 ^ 64 := Nat.pow_lt_pow_right (by decide) hlt
       have hsval : s.val = 2 ^ count.val := by
-        simp only [s, UScalar.val, BitVec.shiftLeft_eq, BitVec.toNat_shiftLeft,
-          U64.bv_toNat, UScalarTy.U64_numBits_eq]
-        have h1 : (1#u64).val = 1 := rfl
+        change ((1#u64).bv.shiftLeft count.val).toNat = 2 ^ count.val
+        rw [BitVec.shiftLeft_eq, BitVec.toNat_shiftLeft]
+        have h1 : (1#u64).bv.toNat = 1 := rfl
         rw [h1, Nat.shiftLeft_eq, Nat.one_mul, Nat.mod_eq_of_lt hpow_lt]
       have hpos : (1#u64).val ≤ s.val := by
         have h1 : (1#u64).val = 1 := rfl
@@ -234,13 +240,13 @@ theorem valid_seat_mask_eq (count : Std.U8) :
       rw [hsub]
       congr 1
       apply UScalar.eq_of_val_eq
-      have hlt_sub : s.val - (1#u64).val < 2 ^ UScalarTy.U64.numBits := by
-        simp only [UScalarTy.U64_numBits_eq]; omega
-      rw [pack_val hlt_sub, hsval]
       have h1 : (1#u64).val = 1 := rfl
-      rw [h1]
-      simp only [UScalar.val, BitVec.toNat_ofNat]
-      exact (Nat.mod_eq_of_lt (by omega)).symm
+      have hlt_sub : s.val - (1#u64).val < 2 ^ UScalarTy.U64.numBits := by
+        rw [UScalarTy.U64_numBits_eq, hsval, h1]; omega
+      rw [pack_val hlt_sub, hsval, h1]
+      change 2 ^ count.val - 1 = (BitVec.ofNat 64 (2 ^ count.val - 1)).toNat
+      rw [BitVec.toNat_ofNat]
+      exact (Nat.mod_eq_of_lt (by omega : 2 ^ count.val - 1 < 2 ^ 64)).symm
 
 theorem check_caller_eq (g : types.PolicyGraph) (caller : Std.U8) :
     types.check_caller g caller = liftResult id (checkCallerSpec g caller) := by
@@ -305,16 +311,13 @@ theorem effective_observe_mask_eq (g : types.PolicyGraph) (caller : Std.U8) :
         by_cases hgw_ne : gw ≠ caller
         · have h2 : (gw != caller) = true := bne_iff_ne.mpr hgw_ne
           simp only [h2, hgw_ne, true_and, ↓reduceIte]
-          rw [has_bit_eq, bind_ok]
           cases h3 : bitAt g.is_gateway gw.val
           · simp
           · simp only [↓reduceIte, true_and]
-            rw [has_bit_eq, bind_ok]
             cases h4 : bitAt (validSeatMask g.seat_count.val &&& ~~~g.revoked_mask) gw.val
             · simp
             · simp only [↓reduceIte, true_and]
-              rw [array_index_usize_ok g.observe_grants _ hidx, U8.cast_Usize_val_eq, bind_ok,
-                has_bit_eq, bind_ok]
+              rw [array_index_usize_ok g.observe_grants _ hidx, U8.cast_Usize_val_eq, bind_ok]
               cases h5 : bitAt (arrGet g.observe_grants caller.val) gw.val
               · simp
               · simp [bit_of_eq]
