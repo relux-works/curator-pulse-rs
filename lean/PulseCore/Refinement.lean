@@ -375,20 +375,20 @@ theorem check_route_eq (g : types.PolicyGraph) (caller target : Std.U8) :
         | ok u => cases u; exact (checkCallerSpec_ok_iff g caller).mp hc
       simp only [liftResult, id_eq, bind_ok, try_branch_ok]
       by_cases hself : target = caller
-      · simp [hself]
+      · simp [hself, liftResult]
       · simp only [hself, false_or, ↓reduceIte]
         by_cases hoob : target.val ≥ g.seat_count.val
         · have hoob' : target ≥ g.seat_count := by rw [ge_iff_le, UScalar.le_equiv]; exact hoob
-          simp [hoob', hoob]
+          simp [hoob', hoob, liftResult]
         · have hoob' : ¬ (target ≥ g.seat_count) := by rw [ge_iff_le, UScalar.le_equiv]; exact hoob
           simp only [hoob', hoob, false_or, ↓reduceIte]
           rw [has_bit_eq, bind_ok]
           cases hobs : bitAt obs target.val
-          · simp
+          · simp [liftResult]
           · simp only [Bool.true_eq_false, ↓reduceIte]
             rw [has_bit_eq, bind_ok]
             cases hmsg : bitAt msg target.val
-            · simp
+            · simp [liftResult]
             · simp only [Bool.true_eq_false, ↓reduceIte]
               rw [has_bit_eq, bind_ok]
               cases hguest : bitAt g.is_guest caller.val
@@ -397,8 +397,8 @@ theorem check_route_eq (g : types.PolicyGraph) (caller target : Std.U8) :
                   obtain ⟨_, hsc64, hcal_lt, _⟩ := hact
                   simp [U8.cast_Usize_val_eq]; omega
                 rw [array_index_usize_ok g.supervisors _ hidx, U8.cast_Usize_val_eq, bind_ok]
-                split_ifs <;> rfl
-              · simp
+                split_ifs <;> simp [liftResult]
+              · simp [liftResult]
 
 theorem check_local_route_eq (caller_is_guest target_is_self target_matches_gateway
     target_is_supervisor target_observed target_messageable : Bool) :
@@ -539,6 +539,12 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
           simp [h1', h1]
       rw [hsup_eq, bind_ok]
       simp only [bit_of_eq, lift_eq_ok, bind_ok, collect_guide_peers_eq]
+      rcases hcp : collectPeersSpec
+          ((effectiveObserveRaw g caller &&& ~~~bitOfMask caller.val) &&&
+            ~~~bitOfMask (if raw_sup.val < g.seat_count.val ∧ raw_sup ≠ caller ∧
+              bitAt (effectiveObserveRaw g caller) raw_sup.val = true
+              then raw_sup else types.NO_SEAT).val)
+          (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0 with ⟨gp, vc, gc⟩
       rfl
     · simp only [↓reduceIte]
       rw [array_index_usize_ok g.gateway_target _ hidx, U8.cast_Usize_val_eq, bind_ok]
@@ -576,8 +582,8 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
         · have h1' : ¬ (gw < g.seat_count) := by rw [UScalar.lt_equiv]; exact h1
           simp [h1', h1]
       rw [hgw_eq, bind_ok]
-      dsimp only
-      rw [bind_ok, collect_guide_peers_eq, bind_ok]
+      simp only [bind_ok, collect_guide_peers_eq]
+      rcases hcp : collectPeersSpec 0#u64 (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0 with ⟨gp, vc, gc⟩
       rfl
 
 /-! ## FSPEC-002 Supervision, Policy & Escalation Refinement -/

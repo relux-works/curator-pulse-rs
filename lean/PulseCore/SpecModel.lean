@@ -569,8 +569,10 @@ def projectViewRaw (g : types.PolicyGraph) (caller : Std.U8) : types.ProjectedVi
           types.NO_SEAT
       let peers := (visible_mask &&& ~~~bitOfMask caller.val) &&& ~~~bitOfMask resolved_sup.val
       (resolved_sup, types.NO_SEAT, peers)
-  let (guide_peers, visible_peer_count, guide_peer_count) :=
-    collectPeersSpec peer_mask (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0
+  let cp := collectPeersSpec peer_mask (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0
+  let guide_peers := cp.1
+  let visible_peer_count := cp.2.1
+  let guide_peer_count := cp.2.2
   {
     caller := caller,
     caller_is_guest := caller_is_guest,
