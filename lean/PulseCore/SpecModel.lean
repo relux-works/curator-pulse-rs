@@ -374,14 +374,17 @@ theorem eq_of_pairwise_lt_mem_iff :
       exact hx1.resolve_left hne
 
 theorem maskBits_map_of_order_iso (m1 m2 : Std.U64) (phi : Nat → Nat)
-    (hmono : ∀ a b, a < b → phi a < phi b)
+    (hmono : ∀ a b, a < 64 → b < 64 → bitAt m1 a = true → bitAt m1 b = true → a < b → phi a < phi b)
     (hmaps : ∀ t, t < 64 → bitAt m1 t = true → phi t < 64 ∧ bitAt m2 (phi t) = true)
     (hsurj : ∀ u, u < 64 → bitAt m2 u = true → ∃ t, t < 64 ∧ bitAt m1 t = true ∧ phi t = u) :
     maskBits m2 = (maskBits m1).map phi := by
   have hp2 : List.Pairwise (· < ·) (maskBits m2) := maskBits_pairwise_lt m2
   have hp1 : List.Pairwise (· < ·) ((maskBits m1).map phi) := by
     rw [List.pairwise_map]
-    exact (maskBits_pairwise_lt m1).imp (fun h => hmono _ _ h)
+    refine (maskBits_pairwise_lt m1).imp_of_mem (fun {a b} ha hb hlt => ?_)
+    have ha' := (mem_maskBits m1 a).mp ha
+    have hb' := (mem_maskBits m1 b).mp hb
+    exact hmono a b ha'.1 hb'.1 ha'.2 hb'.2 hlt
   apply eq_of_pairwise_lt_mem_iff (maskBits m2) ((maskBits m1).map phi) hp2 hp1
   intro y
   rw [mem_maskBits, List.mem_map]
@@ -619,7 +622,7 @@ structure LowEq (g1 g2 : types.PolicyGraph) (c1 c2 : Std.U8) (phi : Nat → Nat)
   active2 : ActiveSeat g2 c2.val
   same_guest : bitAt g1.is_guest c1.val = bitAt g2.is_guest c2.val
   phi_caller : phi c1.val = c2.val
-  phi_mono : ∀ a b, a < b → phi a < phi b
+  phi_mono : ∀ a b, ActiveAuth g1 c1.val a → ActiveAuth g1 c1.val b → a < b → phi a < phi b
   phi_maps_auth : ∀ t, ActiveAuth g1 c1.val t → ActiveAuth g2 c2.val (phi t)
   phi_surj_auth : ∀ u, ActiveAuth g2 c2.val u → ∃ t, ActiveAuth g1 c1.val t ∧ phi t = u
   same_supervisor : bitAt g1.is_guest c1.val = false →

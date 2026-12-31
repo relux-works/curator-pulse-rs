@@ -1167,12 +1167,14 @@ theorem hidden_graph_noninterference (g1 g2 : types.PolicyGraph) (c1 c2 : Std.U8
       (phi = id → c1 = c2 →
         visibility.project_view g1 c1 = visibility.project_view g2 c2 ∧
         ∀ t, routing.check_route g1 c1 t = routing.check_route g2 c2 t) := by
-  have hphi_inj : ∀ a b, phi a = phi b → a = b := by
-    intro a b heq
+  have hc1_auth : ActiveAuth g1 c1.val c1.val :=
+    ⟨hlow.active1.2.2.1, hlow.active1.2.2.2, Or.inl rfl⟩
+  have hphi_inj : ∀ a b, ActiveAuth g1 c1.val a → ActiveAuth g1 c1.val b → phi a = phi b → a = b := by
+    intro a b ha hb heq
     rcases Nat.lt_trichotomy a b with hlt | rfl | hgt
-    · exact absurd heq (Nat.ne_of_lt (hlow.phi_mono a b hlt))
+    · exact absurd heq (Nat.ne_of_lt (hlow.phi_mono a b ha hb hlt))
     · rfl
-    · exact absurd heq (Nat.ne_of_gt (hlow.phi_mono b a hgt))
+    · exact absurd heq (Nat.ne_of_gt (hlow.phi_mono b a hb ha hgt))
   have hcc1 : checkCallerSpec g1 c1 = .ok () := (checkCallerSpec_ok_iff g1 c1).mpr hlow.active1
   have hcc2 : checkCallerSpec g2 c2 = .ok () := (checkCallerSpec_ok_iff g2 c2).mpr hlow.active2
   let v1 := projectViewRaw g1 c1
@@ -1186,7 +1188,9 @@ theorem hidden_graph_noninterference (g1 g2 : types.PolicyGraph) (c1 c2 : Std.U8
   have hvis2 : ∀ u, bitAt v2.visible_mask u = true ↔ ActiveAuth g2 c2.val u :=
     effectiveObserveRaw_bit_iff g2 c2 hlow.active2
   have hvis_map : maskBits v2.visible_mask = (maskBits v1.visible_mask).map phi := by
-    apply maskBits_map_of_order_iso v1.visible_mask v2.visible_mask phi hlow.phi_mono
+    apply maskBits_map_of_order_iso v1.visible_mask v2.visible_mask phi
+    · intro a b _ _ ha hb hlt
+      exact hlow.phi_mono a b ((hvis1 a).mp ha) ((hvis1 b).mp hb) hlt
     · intro t _ ht
       have ha2 := hlow.phi_maps_auth t ((hvis1 t).mp ht)
       exact ⟨by have := hlow.active2.2.1; have := ha2.1; omega, (hvis2 (phi t)).mpr ha2⟩
@@ -1218,13 +1222,16 @@ theorem hidden_graph_noninterference (g1 g2 : types.PolicyGraph) (c1 c2 : Std.U8
       have hu64 : u < 64 := by have := hlow.active2.2.1; have := ha.1; omega
       exact ⟨⟨ha, hmg⟩, hu64, fun ⟨_, heq⟩ => hne heq⟩
   have hmsg_map : maskBits v2.messageable_mask = (maskBits v1.messageable_mask).map phi := by
-    apply maskBits_map_of_order_iso v1.messageable_mask v2.messageable_mask phi hlow.phi_mono
+    apply maskBits_map_of_order_iso v1.messageable_mask v2.messageable_mask phi
+    · intro a b _ _ ha hb hlt
+      exact hlow.phi_mono a b ((hmsg1 a).mp ha).1 ((hmsg1 b).mp hb).1 hlt
     · intro t _ ht
       obtain ⟨ha1, hmg1, hne1⟩ := (hmsg1 t).mp ht
       have ha2 := hlow.phi_maps_auth t ha1
       have hmg2 : bitAt (arrGet g2.message_grants c2.val) (phi t) = true := by
         rw [← hlow.same_message_grants t ha1]; exact hmg1
-      have hne2 : phi t ≠ c2.val := fun heq => hne1 (hphi_inj t c1.val (heq.trans hlow.phi_caller.symm))
+      have hne2 : phi t ≠ c2.val := fun heq =>
+        hne1 (hphi_inj t c1.val ha1 hc1_auth (heq.trans hlow.phi_caller.symm))
       exact ⟨by have := hlow.active2.2.1; have := ha2.1; omega, (hmsg2 (phi t)).mpr ⟨ha2, hmg2, hne2⟩⟩
     · intro u _ hu
       obtain ⟨ha2, hmg2, hne2⟩ := (hmsg2 u).mp hu
@@ -1261,7 +1268,7 @@ theorem hidden_graph_noninterference (g1 g2 : types.PolicyGraph) (c1 c2 : Std.U8
       by_cases h1 : ActiveAuth g1 c1.val s1.val ∧ s1.val ≠ c1.val
       · have h2a := hss.1 h1
         have h2ne : s2.val ≠ c2.val := fun heq =>
-          h1.2 (hphi_inj s1.val c1.val (h2a.2.symm.trans (heq.trans hlow.phi_caller.symm)))
+          h1.2 (hphi_inj s1.val c1.val h1.1 hc1_auth (h2a.2.symm.trans (heq.trans hlow.phi_caller.symm)))
         have h2 : ActiveAuth g2 c2.val s2.val ∧ s2.val ≠ c2.val := ⟨h2a.1, h2ne⟩
         have hv1eq : v1.supervisor = s1 := by rw [hv1s, ite_eq_left (hc1_iff.mpr h1)]
         have hv2eq : v2.supervisor = s2 := by rw [hv2s, ite_eq_left (hc2_iff.mpr h2)]
@@ -1329,7 +1336,7 @@ theorem hidden_graph_noninterference (g1 g2 : types.PolicyGraph) (c1 c2 : Std.U8
       by_cases h1 : ActiveAuth g1 c1.val gw1.val ∧ gw1.val ≠ c1.val
       · have h2a := hsg.1 h1
         have h2ne : gw2.val ≠ c2.val := fun heq =>
-          h1.2 (hphi_inj gw1.val c1.val (h2a.2.symm.trans (heq.trans hlow.phi_caller.symm)))
+          h1.2 (hphi_inj gw1.val c1.val h1.1 hc1_auth (h2a.2.symm.trans (heq.trans hlow.phi_caller.symm)))
         have h2 : ActiveAuth g2 c2.val gw2.val ∧ gw2.val ≠ c2.val := ⟨h2a.1, h2ne⟩
         have hv1eq : v1.gateway = gw1 := by rw [hv1g, ite_eq_left (hc1_iff.mpr h1)]
         have hv2eq : v2.gateway = gw2 := by rw [hv2g, ite_eq_left (hc2_iff.mpr h2)]
@@ -1380,18 +1387,38 @@ theorem hidden_graph_noninterference (g1 g2 : types.PolicyGraph) (c1 c2 : Std.U8
         · rintro ⟨ha, hnc, hns⟩
           have hu64 : u < 64 := by have := hlow.active2.2.1; have := ha.1; omega
           exact ⟨⟨ha, hu64, fun ⟨_, h⟩ => hnc h⟩, hu64, fun ⟨_, h⟩ => hns h⟩
-      apply maskBits_map_of_order_iso v1.peer_mask v2.peer_mask phi hlow.phi_mono
+      apply maskBits_map_of_order_iso v1.peer_mask v2.peer_mask phi
+      · intro a b _ _ ha hb hlt
+        exact hlow.phi_mono a b ((hpm1 a).mp ha).1 ((hpm1 b).mp hb).1 hlt
       · intro t _ ht
         obtain ⟨ha1, hnc1, hns1⟩ := (hpm1 t).mp ht
         have ha2 := hlow.phi_maps_auth t ha1
-        have hnc2 : phi t ≠ c2.val := fun heq => hnc1 (hphi_inj t c1.val (heq.trans hlow.phi_caller.symm))
+        have hnc2 : phi t ≠ c2.val := fun heq =>
+          hnc1 (hphi_inj t c1.val ha1 hc1_auth (heq.trans hlow.phi_caller.symm))
         have hns2 : phi t ≠ v2.supervisor.val := by
           intro heq
           by_cases hv2no : v2.supervisor = types.NO_SEAT
           · rw [hv2no, no_seat_val] at heq; have := hlow.active2.2.1; have := ha2.1; omega
           · have hv1ne : v1.supervisor ≠ types.NO_SEAT := fun h => hv2no (hsup_rel.1.mp h)
+            have hsup1_auth : ActiveAuth g1 c1.val v1.supervisor.val := by
+              have hvs : v1.supervisor =
+                  if (arrGet g1.supervisors c1.val).val < g1.seat_count.val ∧
+                     arrGet g1.supervisors c1.val ≠ c1 ∧
+                     bitAt v1.visible_mask (arrGet g1.supervisors c1.val).val
+                  then arrGet g1.supervisors c1.val else types.NO_SEAT := by
+                unfold v1 projectViewRaw; simp [hgu1]
+              by_cases hc : (arrGet g1.supervisors c1.val).val < g1.seat_count.val ∧
+                  arrGet g1.supervisors c1.val ≠ c1 ∧
+                  bitAt v1.visible_mask (arrGet g1.supervisors c1.val).val = true
+              · have hv1eq : v1.supervisor = arrGet g1.supervisors c1.val := by
+                  rw [hvs, ite_eq_left hc]
+                rw [hv1eq]
+                exact (hvis1 _).mp hc.2.2
+              · have hv1eq : v1.supervisor = types.NO_SEAT := by
+                  rw [hvs, ite_eq_right hc]
+                exact absurd hv1eq hv1ne
             have hfeq := hsup_rel.2 hv1ne
-            exact hns1 (hphi_inj t v1.supervisor.val (heq.trans hfeq))
+            exact hns1 (hphi_inj t v1.supervisor.val ha1 hsup1_auth (heq.trans hfeq))
         exact ⟨by have := hlow.active2.2.1; have := ha2.1; omega, (hpm2 (phi t)).mpr ⟨ha2, hnc2, hns2⟩⟩
       · intro u _ hu
         obtain ⟨ha2, hnc2, hns2⟩ := (hpm2 u).mp hu
@@ -1476,7 +1503,8 @@ theorem hidden_graph_noninterference (g1 g2 : types.PolicyGraph) (c1 c2 : Std.U8
     · have hself2 : t2 = c2 := UScalar.eq_of_val_eq (by rw [ht2, hself1, hlow.phi_caller])
       simp [hself1, hself2, liftResult]
     · have hself2 : t2 ≠ c2 := fun heq =>
-        hself1 (UScalar.eq_of_val_eq (hphi_inj t1.val c1.val (ht2.symm.trans ((UScalar.val_eq_of_eq heq).trans hlow.phi_caller.symm))))
+        hself1 (UScalar.eq_of_val_eq (hphi_inj t1.val c1.val ha1 hc1_auth
+          (ht2.symm.trans ((UScalar.val_eq_of_eq heq).trans hlow.phi_caller.symm))))
       have hmsg_eq : bitAt ((effectiveObserveRaw g1 c1 &&& arrGet g1.message_grants c1.val) &&& ~~~bitOfMask c1.val) t1.val =
           bitAt ((effectiveObserveRaw g2 c2 &&& arrGet g2.message_grants c2.val) &&& ~~~bitOfMask c2.val) t2.val := by
         have hm1 : bitAt ((effectiveObserveRaw g1 c1 &&& arrGet g1.message_grants c1.val) &&& ~~~bitOfMask c1.val) t1.val =
@@ -1513,7 +1541,7 @@ theorem hidden_graph_noninterference (g1 g2 : types.PolicyGraph) (c1 c2 : Std.U8
               have h1a := hss.2 ⟨h2a, h2ne⟩
               have hphiEq : phi t1.val = phi (arrGet g1.supervisors c1.val).val := by
                 rw [← ht2, h2eq, h1a.2]
-              exact UScalar.eq_of_val_eq (hphi_inj _ _ hphiEq)
+              exact UScalar.eq_of_val_eq (hphi_inj _ _ ha1 h1a.1 hphiEq)
           simp only [hgu2, Bool.false_eq_true, ↓reduceIte]
           by_cases hs1 : t1 = arrGet g1.supervisors c1.val
           · have hs2 := hsup_eq.mp hs1
