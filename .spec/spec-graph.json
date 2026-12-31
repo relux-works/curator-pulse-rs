@@ -1,0 +1,285 @@
+{
+  "board_seq": 98,
+  "edges": [
+    {
+      "kind": "supports",
+      "source": "AXIOM-001",
+      "target": "FSPEC-001"
+    },
+    {
+      "kind": "supports",
+      "source": "AXIOM-001",
+      "target": "FSPEC-002"
+    },
+    {
+      "kind": "supports",
+      "source": "FSPEC-001",
+      "target": "FSPEC-003"
+    },
+    {
+      "kind": "supports",
+      "source": "FSPEC-001",
+      "target": "PROOF-001"
+    },
+    {
+      "kind": "supports",
+      "source": "FSPEC-001",
+      "target": "SPEC-001"
+    },
+    {
+      "kind": "supports",
+      "source": "FSPEC-001",
+      "target": "SPEC-002"
+    },
+    {
+      "kind": "supports",
+      "source": "FSPEC-002",
+      "target": "FSPEC-003"
+    },
+    {
+      "kind": "supports",
+      "source": "FSPEC-002",
+      "target": "PROOF-001"
+    },
+    {
+      "kind": "supports",
+      "source": "FSPEC-002",
+      "target": "SPEC-001"
+    },
+    {
+      "kind": "supports",
+      "source": "FSPEC-003",
+      "target": "PROOF-001"
+    },
+    {
+      "kind": "supports",
+      "source": "FSPEC-003",
+      "target": "SPEC-001"
+    },
+    {
+      "kind": "supports",
+      "source": "FSPEC-003",
+      "target": "SPEC-003"
+    },
+    {
+      "kind": "supports",
+      "source": "FSPEC-003",
+      "target": "SPEC-004"
+    },
+    {
+      "kind": "supports",
+      "source": "SPEC-001",
+      "target": "CONF-001"
+    },
+    {
+      "kind": "supports",
+      "source": "SPEC-001",
+      "target": "SPEC-002"
+    },
+    {
+      "kind": "supports",
+      "source": "SPEC-002",
+      "target": "CONF-002"
+    },
+    {
+      "kind": "supports",
+      "source": "SPEC-002",
+      "target": "SPEC-003"
+    },
+    {
+      "kind": "supports",
+      "source": "SPEC-002",
+      "target": "SPEC-004"
+    },
+    {
+      "kind": "supports",
+      "source": "SPEC-003",
+      "target": "CONF-003"
+    },
+    {
+      "kind": "supports",
+      "source": "SPEC-003",
+      "target": "SPEC-004"
+    },
+    {
+      "kind": "supports",
+      "source": "SPEC-004",
+      "target": "CONF-004"
+    }
+  ],
+  "nodes": [
+    {
+      "depth": 0,
+      "entity_id": "ent_2teiwkjsgsdctmk2wctuqtd2xa",
+      "file": "specs/AXIOM-001.md",
+      "key": "AXIOM-001",
+      "rev_id": "rev_xzg2ymmwe56aovgcvw6yih6jri",
+      "rev_no": 1,
+      "state": "accepted",
+      "support_state": "supported",
+      "title": "AXIOM-001: Curator Pulse RS — Verified Directory Visibility, Noninterference & Authority Boundaries",
+      "type": "axiom"
+    },
+    {
+      "depth": 1,
+      "entity_id": "ent_q6kywr4vvu5w5r5fgpwxn2hh4m",
+      "file": "specs/FSPEC-001.md",
+      "key": "FSPEC-001",
+      "rev_id": "rev_bnl3dn3jq54crqcdggzvlif5jm",
+      "rev_no": 1,
+      "state": "accepted",
+      "support_state": "supported",
+      "title": "FSPEC-001: Pure Core Visibility, Default-Deny, Soundness, Completeness & Hidden-Graph Noninterference",
+      "type": "fspec"
+    },
+    {
+      "depth": 1,
+      "entity_id": "ent_u6nilyxf7a7xxzsu6v2lpocngq",
+      "file": "specs/FSPEC-002.md",
+      "key": "FSPEC-002",
+      "rev_id": "rev_ykisugfvff72wcjf52lber75ny",
+      "rev_no": 1,
+      "state": "accepted",
+      "support_state": "supported",
+      "title": "FSPEC-002: Pure Core Supervision Acyclicity, Non-Self Supervision & Escalation Termination",
+      "type": "fspec"
+    },
+    {
+      "depth": 2,
+      "entity_id": "ent_xac4qn6liirstnidkr45koyqzu",
+      "file": "specs/FSPEC-003.md",
+      "key": "FSPEC-003",
+      "rev_id": "rev_couhajf6rvgthszsefdjkt5q3y",
+      "rev_no": 1,
+      "state": "accepted",
+      "support_state": "supported",
+      "title": "FSPEC-003: Pure Core Directed Routing, Guest Gateway Isolation, Local Refinement & Safe Bounded Rendering",
+      "type": "fspec"
+    },
+    {
+      "depth": 3,
+      "entity_id": "ent_5nn2jjz5jxxvkhnqkduiqbf7oi",
+      "file": "specs/PROOF-001.md",
+      "key": "PROOF-001",
+      "rev_id": "rev_xymk77hjedkzu4pcamoitdnzm4",
+      "rev_no": 1,
+      "state": "accepted",
+      "support_state": "supported",
+      "title": "PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003)",
+      "type": "proof"
+    },
+    {
+      "depth": 3,
+      "entity_id": "ent_vurgwfjmvbtglsyjnizindfgle",
+      "file": "specs/SPEC-001.md",
+      "key": "SPEC-001",
+      "rev_id": "rev_flpn7dc2nwdei235losiu4jbsy",
+      "rev_no": 1,
+      "state": "accepted",
+      "support_state": "supported",
+      "title": "SPEC-001: Topology Input, Owner-Held TOML Policy, Immutable Generation Publication & Immediate Revocation",
+      "type": "spec"
+    },
+    {
+      "depth": 4,
+      "entity_id": "ent_232wny3fycdbtpu244t66p4mcq",
+      "file": "specs/SPEC-002.md",
+      "key": "SPEC-002",
+      "rev_id": "rev_pboss6p6doelgkx2yqziicaq64",
+      "rev_no": 1,
+      "state": "accepted",
+      "support_state": "supported",
+      "title": "SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation",
+      "type": "spec"
+    },
+    {
+      "depth": 5,
+      "entity_id": "ent_kb5vdr4u5gpc3dhueyzihkw5yq",
+      "file": "specs/SPEC-003.md",
+      "key": "SPEC-003",
+      "rev_id": "rev_4imfak3cozxr63hpy7k66xmgeq",
+      "rev_no": 1,
+      "state": "accepted",
+      "support_state": "supported",
+      "title": "SPEC-003: directory-view/v1, Strict SPEC-025 slot=directory Integration, Guide Rendering & Standalone CLI",
+      "type": "spec"
+    },
+    {
+      "depth": 6,
+      "entity_id": "ent_trr5s6hwd5sj6ppsio6hqpiqe4",
+      "file": "specs/SPEC-004.md",
+      "key": "SPEC-004",
+      "rev_id": "rev_lnva4nnw3mdtjuju3uxuberbky",
+      "rev_no": 1,
+      "state": "accepted",
+      "support_state": "supported",
+      "title": "SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets",
+      "type": "spec"
+    },
+    {
+      "depth": 4,
+      "entity_id": "ent_qcfewnlto2p7btaf5ymy3t3kba",
+      "file": "specs/CONF-001.md",
+      "key": "CONF-001",
+      "rev_id": "rev_6327qtpxdnvpk3ae2asrqcrv3i",
+      "rev_no": 1,
+      "state": "accepted",
+      "support_state": "supported",
+      "title": "CONF-001: 64x64 Authorization Matrix, Re-Indexed Noninterference, Policy & Revocation Conformance Suite",
+      "type": "conformance"
+    },
+    {
+      "depth": 5,
+      "entity_id": "ent_qtw6lebbjhvfgtdffgq5v4g7la",
+      "file": "specs/CONF-002.md",
+      "key": "CONF-002",
+      "rev_id": "rev_i4vo3f2tsbymyft372uupemode",
+      "rev_no": 1,
+      "state": "accepted",
+      "support_state": "supported",
+      "title": "CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite",
+      "type": "conformance"
+    },
+    {
+      "depth": 6,
+      "entity_id": "ent_77tkgldnxanmhhntdkzxhhuwpa",
+      "file": "specs/CONF-003.md",
+      "key": "CONF-003",
+      "rev_id": "rev_oep5dmkpcha3ua6f6luw64hoou",
+      "rev_no": 1,
+      "state": "accepted",
+      "support_state": "supported",
+      "title": "CONF-003: directory-view/v1, SPEC-025 (env:{}) Parity, Prompt-Injection & CLI Conformance Suite",
+      "type": "conformance"
+    },
+    {
+      "depth": 7,
+      "entity_id": "ent_zyind7mia4thu7s2v6zrav435q",
+      "file": "specs/CONF-004.md",
+      "key": "CONF-004",
+      "rev_id": "rev_zu5uys65ylxb562eoncdcnvk5y",
+      "rev_no": 1,
+      "state": "accepted",
+      "support_state": "supported",
+      "title": "CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite",
+      "type": "conformance"
+    }
+  ],
+  "project_name": "Curator Pulse RS",
+  "project_slug": "curator-pulse-rs",
+  "schema": "spec-graph/v2",
+  "stats": {
+    "by_state": {
+      "accepted": 13
+    },
+    "by_type": {
+      "axiom": 1,
+      "conformance": 4,
+      "fspec": 3,
+      "proof": 1,
+      "spec": 4
+    },
+    "support_edges": 21,
+    "total_nodes": 13
+  }
+}

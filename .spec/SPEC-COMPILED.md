@@ -1,0 +1,1049 @@
+# Curator Pulse RS — Unified Compiled Specification
+
+- **Board Sequence (`board_seq`):** `98`
+- **Published Nodes:** `13` (`21` support edges)
+
+## Table of Contents
+
+- **1. Root Axioms (Foundational Invariants)**
+  - [`AXIOM-001` — AXIOM-001: Curator Pulse RS — Verified Directory Visibility, Noninterference & Authority Boundaries](./specs/AXIOM-001.md) (`accepted`)
+- **3. Formal Core Specifications (FSPECs)**
+  - [`FSPEC-001` — FSPEC-001: Pure Core Visibility, Default-Deny, Soundness, Completeness & Hidden-Graph Noninterference](./specs/FSPEC-001.md) (`accepted`)
+  - [`FSPEC-002` — FSPEC-002: Pure Core Supervision Acyclicity, Non-Self Supervision & Escalation Termination](./specs/FSPEC-002.md) (`accepted`)
+  - [`FSPEC-003` — FSPEC-003: Pure Core Directed Routing, Guest Gateway Isolation, Local Refinement & Safe Bounded Rendering](./specs/FSPEC-003.md) (`accepted`)
+- **4. Formal Proofs & Theorem Suites (PROOFs)**
+  - [`PROOF-001` — PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003)](./specs/PROOF-001.md) (`accepted`)
+- **5. Normative Specifications (RFC 2119 / RFC 8174)**
+  - [`SPEC-001` — SPEC-001: Topology Input, Owner-Held TOML Policy, Immutable Generation Publication & Immediate Revocation](./specs/SPEC-001.md) (`accepted`)
+  - [`SPEC-002` — SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation](./specs/SPEC-002.md) (`accepted`)
+  - [`SPEC-003` — SPEC-003: directory-view/v1, Strict SPEC-025 slot=directory Integration, Guide Rendering & Standalone CLI](./specs/SPEC-003.md) (`accepted`)
+  - [`SPEC-004` — SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets](./specs/SPEC-004.md) (`accepted`)
+- **9. Executable Conformance Suites**
+  - [`CONF-001` — CONF-001: 64x64 Authorization Matrix, Re-Indexed Noninterference, Policy & Revocation Conformance Suite](./specs/CONF-001.md) (`accepted`)
+  - [`CONF-002` — CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite](./specs/CONF-002.md) (`accepted`)
+  - [`CONF-003` — CONF-003: directory-view/v1, SPEC-025 (env:{}) Parity, Prompt-Injection & CLI Conformance Suite](./specs/CONF-003.md) (`accepted`)
+  - [`CONF-004` — CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite](./specs/CONF-004.md) (`accepted`)
+
+---
+
+## 1. Root Axioms (Foundational Invariants)
+
+### AXIOM-001: Curator Pulse RS — Verified Directory Visibility, Noninterference & Authority Boundaries
+
+- **Key:** `AXIOM-001` · **Type:** `axiom` · **State:** `accepted` · **Support:** `supported` · **Depth:** `0` · **Revision:** `r1` (`rev_xzg2ymmwe56aovgcvw6yih6jri`)
+- **Supports:** `FSPEC-001`, `FSPEC-002`
+
+## 1. Abstract, Scope & Non-Goals
+
+Curator Pulse RS (`curator-pulse`) defines the formally verified, read-only directory policy engine and bounded projection boundary for multi-agent fleets. It answers exactly one organizational question for an authenticated principal: **who else am I permitted to discover and contact, through which authorized route, and with what bounded metadata?**
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document and all derived specifications are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174) when, and only when, they appear in all capitals.
+
+### Activation & Deployment Gate
+Building `curator-pulse-rs` is authorized as a clean-room verified foundation superseding the deprecated Go implementation. Verified policy compilation and actual cross-contour confidentiality enforcement remain **independent release gates**: restricted cross-contour confidentiality MUST be withheld unless actual OS-isolated principal boundaries (`SPEC-002`) are deployed and verified.
+
+### Scope
+- **Pure Verified Core (`crates/pulse-core`):** Zero-I/O, `#![no_std]`, `#![forbid(unsafe_code)]`, panic-free Rust Edition 2024 policy engine over bounded indexed sets (`MAX_SEATS = 64`), extracted via Charon + Aeneas to Lean 4 (`lean/PulseCore/`) and machine-verified with zero `sorry` and standard axioms `{propext, Classical.choice, Quot.sound}` only.
+- **Directory Visibility, Supervision & Routing (`FSPEC-001`, `FSPEC-002`, `FSPEC-003`):** Default-deny directed visibility, strong index-independent hidden-graph noninterference (`LowEq` across arbitrary hidden-seat insertions, deletions, mutations, and re-embeddings), supervision acyclicity (biconditional `iff` well-formedness), bounded escalation termination, directed messaging/gateway isolation, local-view route refinement, strict safe identifier validation, and bounded fixed-template guide rendering (`<= 1024` bytes, `<= 6` peers).
+- **Thin OS Shell & CLI (`crates/pulse-cli`, `SPEC-001`–`SPEC-004`):** Minimal owner-side topology export (`topology-export/v1`), private owner-held TOML policy (`pulse-policy/v1`), immutable generation-directory publication with atomic pointer switch and authoritative immediate revocation ledger, descriptor-anchored (`dirfd`/`openat`/`O_NOFOLLOW`) custody, kernel peer authentication (`LOCAL_PEERCRED`/`SO_PEERCRED`), `directory-view/v1`, optional `SPEC-025` `slot=directory` attachment (`env: {}`), standalone CLI (`whoami`, `peers`, `route`, `guide`, `compile`, `revoke`, `attach-provider`, `simulate-route`), independent Host delivery-authorization seam, and bounded optional `25 ms` advisory readiness.
+
+### Permanently Out-of-Scope & Retired Surfaces
+- **Retired Legacy Surfaces:** Legacy `product-card/v3|v4|v5` and `company-card/v1` YAML formats, card converters, atomic card publishers, rollback checkers, public-key curve decoders (`secp256k1`/`curve25519`), DNS naming registries, room registries, `--local-unsigned --card ABS --revision sha256:` ceremony, and resident directory/presence daemons are **permanently retired** and MUST NOT be implemented.
+- **External Supervised Session Host (Out of Scope)** (e.g., an external session host): Owns process lifecycles, session IPC, notice delivery, `--ask` acknowledgement-only routing enforcement, authenticated peer connections, and guide composition. Pulse NEVER launches, mutates, or controls sessions.
+- **External Environment Manager & Topology Authority (Out of Scope)** (e.g., an external environment manager): Remains authoritative for seat membership and direct supervisor configuration; supplies minimal `topology-export/v1` input to trusted owner-side compilation.
+- **OS Sandboxing & Kernel Identity Isolation (Out of Scope):** OS UID separation, socket permissions, and sandbox enforcement are host/deployment obligations; where multiple cooperative seats share one OS UID, Pulse MUST disclose `adversarial_isolation: false` honestly and MUST NOT certify strong cross-contour isolation.
+
+## 2. Terminology & Numbered Rule Inventory
+
+| Rule ID | State | Normative Requirement |
+| --- | --- | --- |
+| `CP-AXIOM-001` | `decided` | Directory visibility and messaging MUST be **default deny**: sibling relationships, shared supervisors, and shared contour membership MUST NEVER grant implicit observe or message rights. |
+| `CP-AXIOM-002` | `decided` | Directory projections MUST satisfy **strong hidden-graph noninterference**: any two admitted graphs differing solely in facts hidden from caller `c` (including hidden seat count, index re-embedding, hidden policy generation bumps, and guest gateway rebinding under an unchanged public alias) MUST produce bit-for-bit identical decoded `directory-view/v1` projections, peer counts, orderings, truncation flags, guide blocks, and route outcomes for `c`. |
+| `CP-AXIOM-003` | `decided` | Ambient caller claims (environment variables, working directory, CLI flags, profile names, attachment request fields) MUST carry **zero authorization weight**; authorization MUST derive strictly from kernel-authenticated identity (`LOCAL_PEERCRED`/`SO_PEERCRED` or verified invoking UID) bound to owner-controlled configuration and protected precomputed projections. |
+| `CP-AXIOM-004` | `decided` | Pure zero-I/O visibility, supervision, routing, identifier hygiene, and bounded guide-rendering invariants MUST reside exclusively in `crates/pulse-core` (`FSPEC-001`–`FSPEC-003`) and be 100% machine-proven in Lean 4 (`0` `conformance_only`, `0` `gap`); OS/filesystem/IPC/CLI contracts MUST reside in `SPEC-001`–`SPEC-004` grounded on `FSPEC-001`–`FSPEC-003`. |
+| `CP-AXIOM-005` | `decided` | Pulse MUST operate without a resident daemon or network service; guide reads MUST perform `0` subprocesses and `0` network calls, and optional advisory readiness MUST enforce one monotonic `25 ms` wall-clock deadline failing closed to `unknown` without ever broadening visibility. |
+
+## 3. State Machine, Verdict Semantics & Data Model
+
+Pulse separates three distinct outcome classes so CLI failures never conflate with typed protocol replies:
+- **CLI / Custody / Usage Failure:** Invalid flags exit `2` (`ERR usage` on stderr, empty stdout); custody, policy compilation, or unauthorized agent CLI requests exit `1` (`ERR <code>` on stderr, empty stdout).
+- **Typed Protocol Replies (`delivery-auth/v1`, `attachment-provider/v1`):** Closed tagged JSON written to stdout (exit `0` for valid protocol replies including `permitted: false` or `status: "unavailable"`); framing/malformed-input transport failures exit non-zero without emitting malformed JSON.
+- **Advisory Unknown (`readiness`):** Missing, stalled (`> 25 ms`), or unreadable optional readiness socket degrades strictly to `readiness = "unknown"`.
+
+## 4. Closed Wire / CLI / Config Contract & Refusal Boundary
+
+- Normative wire schemas: `topology-export/v1` (`SPEC-001`), `pulse-policy/v1` (`SPEC-001`), `directory-view/v1` & `directory-revoked/v1` (`SPEC-003`), `attachment-provider/v1` (`slot=directory`, `provider=curator-pulse`, `env: {}`, `SPEC-003`), `delivery-auth/v1` & `delivery-ack/v1` & `readiness-probe/v1` (`SPEC-004`).
+- Bounded core limits: `MAX_SEATS = 64`, `MAX_GUIDE_PEERS = 6`, `MAX_GUIDE_BYTES = 1024`, `MAX_LABEL_BYTES = 64`, `MAX_POLICY_FILE_BYTES = 262144` (256 KiB), `MAX_ATTACH_STDOUT_BYTES = 65536` (64 KiB).
+
+## 5. Honest Threat Model & TCB
+
+- **Trusted Computing Base (Formal Core):** `rustc`, `Charon`, `Aeneas`, and the Lean 4.36.0 kernel (standard axioms `{propext, Classical.choice, Quot.sound}` only).
+- **Honest Proof Boundary:** Lean 4 proofs establish exact mathematical correspondence between `crates/pulse-core` and `FSPEC-001`–`FSPEC-003`. Lean CANNOT certify kernel credential authenticity, filesystem permissions, deployed sandbox isolation, side-channel timing confidentiality, or LLM prompt compliance; those are enforced and tested via `SPEC-001`–`SPEC-004`, `CONF-001`–`CONF-004`, active AppSec pentesting, and cross-UID deployment acceptance.
+
+## 6. Conformance Matrix & Verification Gates
+
+| Pillar | Governing Specs | Verification Artifact |
+| --- | --- | --- |
+| Pure Core Visibility, Supervision, Routing & Safe Rendering | `FSPEC-001`, `FSPEC-002`, `FSPEC-003` | `PROOF-001` (`lean/PulseCore/`, `rust-test proof-tree --strict-fspec --strict-shell-seam`) |
+| Topology, Policy, Generation Publication & Immediate Revocation | `SPEC-001` | `CONF-001` (64x64 matrix + re-indexed differential noninterference) |
+| Principal Binding & Descriptor-Anchored Custody | `SPEC-002` | `CONF-002` (peercred + spoofing + `dirfd`/`O_NOFOLLOW` + revocation) |
+| `directory-view/v1`, `SPEC-025` (`env:{}`) & Standalone CLI | `SPEC-003` | `CONF-003` (wire parity + prompt-injection + bounded render) |
+| Host Delivery Auth Seam, Ack-Only, 25ms Readiness & Perf Budgets | `SPEC-004` | `CONF-004` (ack-only + 25ms monotonic deadline + release benchmarks) |
+
+---
+
+## 3. Formal Core Specifications (FSPECs)
+
+### FSPEC-001: Pure Core Visibility, Default-Deny, Soundness, Completeness & Hidden-Graph Noninterference
+
+- **Key:** `FSPEC-001` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r1` (`rev_bnl3dn3jq54crqcdggzvlif5jm`)
+- **Grounded On:** `AXIOM-001`
+- **Supports:** `FSPEC-003`, `PROOF-001`, `SPEC-001`, `SPEC-002`
+
+## 1. Abstract, Scope & Non-Goals
+
+This formal specification (`FSPEC-001`) defines the pure, zero-I/O visibility policy model and deterministic per-seat projection functions in `crates/pulse-core` (`#![no_std]`, `#![forbid(unsafe_code)]`, panic-free Rust Edition 2024). Every normative rule in this document MUST be 100% machine-proven in Lean 4 (`PROOF-001`) over the Charon + Aeneas extraction (`lean/PulseCore/PulseCore.lean`) using `SpecModel.lean` + `Refinement.lean` + `Proofs.lean` + `CheckAxioms.lean` with `0` `sorry`, `0` `conformance_only`, `0` `gap`, total refinement into Aeneas `ok` (including `Err` outcomes), and standard axioms `{propext, Classical.choice, Quot.sound}` only.
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
+
+### Scope
+- Total shift-safe indexed compact seat representation (`MAX_SEATS = 64`, indices `0..seat_count`, `u64` bitmasks).
+- Pure visibility queries (`effective_observe_mask`, `can_observe`, `project_view`) enforcing default deny, active-seat bounds, revocation filtering, guest isolation, separate `peer_mask` (excluding self and separately-rendered escalation endpoint), soundness, completeness, canonical bounded peer selection (`<= 6`), and strong **index-independent** hidden-graph noninterference (`LowEq` across arbitrary hidden-seat insertions, deletions, mutations, and order-preserving index re-embeddings).
+
+### Non-Goals & Out-of-Scope Boundaries
+- TOML/JSON parsing, filesystem I/O, kernel credential extraction, and CLI argument handling are strictly out of scope and governed by `SPEC-001`–`SPEC-004`.
+
+## 2. Terminology & Numbered Rule Inventory
+
+Every rule below MUST be 100% machine-proven in `PROOF-001` with `0` `conformance_only` and `0` `gap`:
+
+| Rule ID | Symbol | State | Normative Requirement |
+| --- | --- | --- | --- |
+| `CP-VIS-001` | `pulse_core::visibility::effective_observe_mask` | `decided` | **Default Deny (`default_deny`):** `effective_observe_mask(g, c)` MUST enforce unified caller refusal precedence `SeatCountOutOfBounds` (`g.seat_count == 0 || g.seat_count > 64`) > `CallerUnknown` (`c >= g.seat_count`) > `Revoked` (`has_bit(g.revoked_mask, c)`). For an active non-guest caller `c`, bit `t != c` MUST be set in the returned mask iff `t < g.seat_count`, `!has_bit(g.revoked_mask, t)`, AND `has_bit(g.observe_grants[c], t)` (so `g.observe_grants[c] == 0` yields strictly `{c}` with zero implicit sibling, shared-supervisor, or contour grants). For an active guest caller `c`, bit `t != c` MUST be set iff `t == g.gateway_target[c]`, `t < g.seat_count`, `has_bit(g.is_gateway, t)`, `!has_bit(g.revoked_mask, t)`, AND `has_bit(g.observe_grants[c], t)`. |
+| `CP-VIS-002` | `pulse_core::visibility::can_observe` | `decided` | **Visibility Soundness (`projection_sound`):** `can_observe(g, c, t)` MUST enforce the identical caller precedence (`SeatCountOutOfBounds > CallerUnknown > Revoked`), then return `Ok(true)` iff `t < 64` and `has_bit(m, t)` where `effective_observe_mask(g, c) == Ok(m)` (returning `Ok(false)` for any `t >= g.seat_count`, hidden, or revoked target). Every bit set in `project_view(g, c).visible_mask`, `project_view(g, c).peer_mask`, `project_view(g, c).messageable_mask`, every entry in `guide_peers[0..guide_peer_count]`, and any non-`NO_SEAT` `supervisor` or `gateway` MUST be active and satisfy `can_observe(g, c, x) == Ok(true)`. |
+| `CP-VIS-003` | `pulse_core::visibility::project_view` | `decided` | **Visibility & Peer Completeness (`projection_complete`):** For every active caller `c`, `project_view(g, c)` MUST succeed with `view.visible_mask == effective_observe_mask(g, c)` and `view.messageable_mask == effective_message_mask(g, c)`. For non-guest `c`, `view.supervisor` MUST equal `p = g.supervisors[c]` iff `p < g.seat_count && p != c && has_bit(view.visible_mask, p)` (else `NO_SEAT`), `view.gateway == NO_SEAT`, and `view.peer_mask == view.visible_mask & !bit_of(c) & !bit_of(view.supervisor)` (excluding self and the separately-rendered supervisor). For guest `c`, `view.supervisor == NO_SEAT`, `view.gateway == g.gateway_target[c]` iff active authorized gateway (else `NO_SEAT`), and `view.peer_mask == 0`. `view.visible_peer_count` MUST equal exact popcount of `view.peer_mask`, `view.peers_truncated == (view.visible_peer_count > 6)`, `view.guide_peer_count == min(view.visible_peer_count, 6)`, and `view.guide_peers[0..view.guide_peer_count]` MUST be strictly ascending and equal to the exact first `guide_peer_count` set bits of `view.peer_mask` (unused slots = `NO_SEAT`). |
+| `CP-VIS-004` | `pulse_core::visibility::project_view` | `decided` | **Strong Index-Independent Hidden-Graph Noninterference (`hidden_graph_noninterference`):** Define `LowEq(g1, g2, c1, c2, phi)` independently over raw graph/policy fields: `c1, c2` are both active with identical `caller_is_guest`, and `phi` is an order-preserving bijection (`a < b -> phi(a) < phi(b)`) between the active authorized sets of `c1` in `g1` and `c2` in `g2` satisfying `phi(c1) = c2`, preserving direct supervisor / guest gateway identity, raw `observe_grants` restricted to active authorized seats, and raw `message_grants` restricted to active authorized seats — while `g1` and `g2` MAY differ arbitrarily in `seat_count`, index assignment of hidden seats (including inserting hidden seats before, between, or after authorized seats), hidden seats' supervisors, grants, guest/gateway flags, and revocations. Under `LowEq(g1, g2, c1, c2, phi)`, `project_view(g1, c1)` and `project_view(g2, c2)` MUST agree identically on `caller_is_guest`, `visible_peer_count`, `peers_truncated`, `guide_peer_count`, exact `phi`-images of `supervisor`, `gateway`, `visible_mask`, `peer_mask`, `messageable_mask`, and every `guide_peers[k]`, AND `check_route` MUST produce identical `RouteMode` or `CoreError` across all `phi`-related and hidden targets! (Same-index exact equality `project_view(g1, c) = project_view(g2, c)` follows as the `phi = id` corollary.) |
+
+## 3. State Machine, Verdict Semantics & Data Model
+
+### Total Bitwise & Index Helpers (`pub(crate)`)
+```rust
+pub const MAX_SEATS: usize = 64;
+pub const MAX_GUIDE_PEERS: usize = 6;
+pub const MAX_GUIDE_BYTES: usize = 1024;
+pub const MAX_LABEL_BYTES: usize = 64;
+pub const NO_SEAT: u8 = 0xFF;
+
+pub(crate) fn bit_of(idx: u8) -> u64 {
+    if idx >= 64 { 0 } else { 1u64 << idx }
+}
+pub(crate) fn has_bit(mask: u64, idx: u8) -> bool {
+    idx < 64 && ((mask >> idx) & 1) != 0
+}
+pub(crate) fn valid_seat_mask(seat_count: u8) -> u64 {
+    if seat_count == 0 { 0 }
+    else if seat_count >= 64 { u64::MAX }
+    else { (1u64 << seat_count) - 1 }
+}
+```
+Notice `bit_of(NO_SEAT) == 0` and `valid_seat_mask(65) == u64::MAX` — ZERO shift overflow paths exist anywhere in `pulse-core`!
+
+### Core Types (`crates/pulse-core/src/types.rs`)
+```rust
+#[derive(Clone, Copy)]
+pub struct PolicyGraph {
+    pub seat_count: u8,            // valid: 1..=64
+    pub supervisors: [u8; 64],     // NO_SEAT for root, else parent index < seat_count
+    pub is_guest: u64,             // bitmask of guest seats
+    pub is_gateway: u64,           // bitmask of gateway seats
+    pub observe_grants: [u64; 64], // explicit directed observe mask per caller
+    pub message_grants: [u64; 64], // explicit directed message mask per caller
+    pub gateway_target: [u8; 64],  // guest -> authorized gateway index, else NO_SEAT
+    pub revoked_mask: u64,         // bitmask of revoked seats
+}
+
+#[derive(Clone, Copy)]
+pub struct ProjectedView {
+    pub caller: u8,
+    pub caller_is_guest: bool,
+    pub supervisor: u8,            // visible direct supervisor (non-guest only), else NO_SEAT
+    pub gateway: u8,               // active authorized gateway (guest only), else NO_SEAT
+    pub visible_mask: u64,         // self | authorized active seats
+    pub peer_mask: u64,            // visible_mask excluding self & escalation endpoint (0 for guests)
+    pub messageable_mask: u64,     // exact effective_message_mask(g, caller)
+    pub visible_peer_count: u8,    // exact popcount of peer_mask
+    pub peers_truncated: bool,     // visible_peer_count > 6
+    pub guide_peers: [u8; 6],      // first <= 6 bits of peer_mask ascending; unused = NO_SEAT
+    pub guide_peer_count: u8,      // min(visible_peer_count, 6)
+}
+```
+
+## 4. Closed Error Surface & Deterministic Refusal Precedence
+
+Unified caller check precedence across ALL query functions (`effective_observe_mask`, `can_observe`, `effective_message_mask`, `project_view`, `check_route`, `escalation_chain`):
+1. `CoreError::SeatCountOutOfBounds` if `g.seat_count == 0 || g.seat_count > 64`.
+2. `CoreError::CallerUnknown` if `c >= g.seat_count`.
+3. `CoreError::Revoked` if `has_bit(g.revoked_mask, c)`.
+
+## 5. Honest Threat Model & Security Invariants
+
+- **Index-Shift Noninterference:** Because `LowEq` is parameterized by an order-preserving embedding `phi` rather than assuming equal raw bitmasks, inserting hidden seat `seat-b` between `seat-a` and `seat-z` (shifting `seat-z` from index `1` to `2` and changing raw masks from `(3, 2)` to `(5, 4)`) is explicitly covered by the Lean theorem `hidden_graph_noninterference`!
+- **Separate `peer_mask` Budget Integrity:** Excluding `self` and the separately-rendered `supervisor` (or `gateway`) from `peer_mask` guarantees that 6 ordinary peers + 1 supervisor render without spurious truncation and guests always have `visible_peer_count == 0`.
+- **Honest Boundary:** Core proofs guarantee zero value-level information flow; timing confidentiality and OS filesystem isolation remain shell/deployment obligations (`SPEC-002`).
+
+## 6. Conformance Matrix & Verification Gates
+
+| Rule ID | Lean Theorem (`PulseCore.Proofs`) | Extraction Binding |
+| --- | --- | --- |
+| `CP-VIS-001` | `PulseCore.Proofs.default_deny` | `direct_call` (`pulse_core::visibility::effective_observe_mask`) |
+| `CP-VIS-002` | `PulseCore.Proofs.projection_sound` | `direct_call` (`pulse_core::visibility::can_observe`) |
+| `CP-VIS-003` | `PulseCore.Proofs.projection_complete` | `direct_call` (`pulse_core::visibility::project_view`) |
+| `CP-VIS-004` | `PulseCore.Proofs.hidden_graph_noninterference` | `direct_call` (`pulse_core::visibility::project_view`) |
+
+---
+
+### FSPEC-002: Pure Core Supervision Acyclicity, Non-Self Supervision & Escalation Termination
+
+- **Key:** `FSPEC-002` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r1` (`rev_ykisugfvff72wcjf52lber75ny`)
+- **Grounded On:** `AXIOM-001`
+- **Supports:** `FSPEC-003`, `PROOF-001`, `SPEC-001`
+
+## 1. Abstract, Scope & Non-Goals
+
+This formal specification (`FSPEC-002`) defines the pure, zero-I/O supervision-graph validation (biconditional `iff` well-formedness) and bounded escalation-chain termination contract in `crates/pulse-core` (`#![no_std]`, `#![forbid(unsafe_code)]`, panic-free Rust Edition 2024). Every normative rule MUST be 100% machine-proven in Lean 4 (`PROOF-001`) with `0` `sorry`, `0` `conformance_only`, `0` `gap`, positive acceptance witnesses (single root, multi-root forest, maximal 64-seat chain), and standard axioms `{propext, Classical.choice, Quot.sound}` only.
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
+
+### Scope
+- Pure supervision validation (`validate_supervision`) rejecting invalid seat counts, out-of-range supervisors, self-supervision, and cycles of any length `1..=64`, proven **iff** independent mathematical well-formedness and acyclicity (using a separate single-start `walk_to_root` helper with decreasing fuel — zero nested-loop early returns for Aeneas!).
+- Pure full policy validation (`validate_policy`) rejecting unused high bits, `message` without `observe`, guests serving as supervisors, guest-and-gateway overlap, missing/extra/revoked guest gateway grants, and unauthorized/revoked supervisors on active non-guest non-root seats.
+- Pure bounded escalation chain (`escalation_chain`) matching consecutive authorized escalation steps and terminating at a root (non-guest) or active gateway (guest) in `<= seat_count` seats (`<= seat_count - 1` seat-to-seat edges).
+
+### Non-Goals & Out-of-Scope Boundaries
+- Topology file I/O, external environment manager invocation, and Host WakeHook management are strictly out of scope (`SPEC-001`, `SPEC-004`).
+
+## 2. Terminology & Numbered Rule Inventory
+
+Every rule below MUST be 100% machine-proven in `PROOF-001` with `0` `conformance_only` and `0` `gap`:
+
+| Rule ID | Symbol | State | Normative Requirement |
+| --- | --- | --- | --- |
+| `CP-SUP-001` | `pulse_core::supervision::validate_supervision` | `decided` | **No Self-Supervision & Exact Well-Formedness (`no_self_supervision`):** `validate_supervision(seat_count, supervisors)` MUST refuse `SeatCountOutOfBounds` if `seat_count == 0 || seat_count > 64`, `InvalidSupervisor` if any `i < seat_count` has `supervisors[i] != NO_SEAT && supervisors[i] >= seat_count`, and `SelfSupervision` if any `i < seat_count` has `supervisors[i] == i`. Whenever `validate_supervision` returns `Ok(())`, every `i < seat_count` satisfies `supervisors[i] != i`, and concrete valid witnesses (1-seat root, 2-root forest, 64-seat chain) MUST evaluate to `Ok(())`. |
+| `CP-SUP-002` | `pulse_core::supervision::validate_supervision` | `decided` | **Biconditional Graph Acyclicity (`accepted_graph_acyclic`):** For every seat `i < seat_count`, at most `seat_count` parent lookups (at most `seat_count - 1` seat-to-seat edges) MUST reach `NO_SEAT`; otherwise `validate_supervision` MUST refuse `SupervisionCycle`. `validate_supervision(seat_count, supervisors) == Ok(())` MUST hold **iff** `1 <= seat_count <= 64`, every parent is `NO_SEAT` or `< seat_count`, AND no seat `i < seat_count` reaches itself in any `k >= 1` parent hops. |
+| `CP-SUP-003` | `pulse_core::supervision::validate_policy` | `decided` | **Non-Root Authorized Escalation (`nonroot_has_authorized_escalation`):** `validate_policy(g)` MUST run `validate_supervision`, reject unused high bits (`>= seat_count`) in any mask (`PolicyCorrupt`), reject any `message_grants[i] & !observe_grants[i] != 0` (`MessageWithoutObserve`), reject `(is_guest & is_gateway) != 0` (`GuestDirectGrantForbidden`), reject ANY seat whose `supervisors[i]` is a guest seat (`GuestDirectGrantForbidden`), require every non-guest `i` to have `gateway_target[i] == NO_SEAT` (`GuestDirectGrantForbidden`), require every active guest `i` to have an active gateway `gw = gateway_target[i]` (`gw < seat_count`, `has_bit(is_gateway, gw)`, `!has_bit(revoked_mask, gw)`, `gw != i`) with **EXACTLY** `observe_grants[i] == bit_of(gw)` and `message_grants[i] == bit_of(gw)` (`GuestDirectGrantForbidden`, and revoked guests have `observe_grants[i] == 0 && message_grants[i] == 0` or only gateway), and require every active non-root non-guest `i` (`p = supervisors[i] != NO_SEAT`) to have `p` active (`!has_bit(revoked_mask, p)`) and explicitly present in BOTH `observe_grants[i]` and `message_grants[i]` (`SupervisorNotAuthorized`). Consequently, whenever `validate_policy(g) == Ok(())`, every active non-root seat has an active, distinct, observe-and-message-authorized escalation target via `check_route`. |
+| `CP-SUP-004` | `pulse_core::supervision::escalation_chain` | `decided` | **Escalation Termination (`escalation_terminates`):** For every graph `g` with `validate_policy(g) == Ok(())` and every active seat `c < g.seat_count`, `escalation_chain(g, c)` MUST return `Ok(path)` where: (a) if `c` is non-guest, `1 <= path.len <= g.seat_count` (at most `seat_count - 1` edges), `path.hops[0] == c`, every consecutive edge `path.hops[k+1] == g.supervisors[path.hops[k]]` is an active non-guest authorized route (`check_route(g, hops[k], hops[k+1]) == Ok(AskSupervisor)`), all hops are pairwise distinct, `g.supervisors[path.hops[path.len - 1]] == NO_SEAT`, and `path.terminates_at_root == true`; (b) if `c` is guest, `path.len == 2`, `path.hops[0] == c`, `path.hops[1] == g.gateway_target[c]`, `check_route(g, c, hops[1]) == Ok(GatewayOnly)`, and `path.terminates_at_gateway == true`. |
+
+## 3. State Machine, Verdict Semantics & Data Model
+
+```rust
+#[derive(Clone, Copy)]
+pub struct EscalationPath {
+    pub hops: [u8; 64],
+    pub len: u8,
+    pub terminates_at_root: bool,
+    pub terminates_at_gateway: bool,
+}
+```
+
+### Single-Start Fuel Walk (`pub(crate)` — Aeneas-Safe, Zero Nested Early Return)
+- `walk_to_root(seat_count: u8, supervisors: &[u8; 64], start: u8) -> Result<u8, CoreError>` walks `cur = start`, looping at most `seat_count` lookups:
+  - `let parent = supervisors[cur as usize];`
+  - if `parent == NO_SEAT` -> terminates at root (returns hop count `1..=seat_count`),
+  - if `parent >= seat_count` -> `Err(InvalidSupervisor)`,
+  - if `parent == cur` -> `Err(SelfSupervision)`,
+  - advance `cur = parent`, `steps += 1`; if `steps == seat_count` without reaching `NO_SEAT` -> `Err(SupervisionCycle)`.
+- Notice: a 1-seat root does 1 lookup (`steps = 0`, sees `NO_SEAT`, succeeds); a 64-seat chain `63 -> 62 -> ... -> 0 -> NO_SEAT` does 63 seat-to-seat edges and 64 lookups (`steps = 0..63`, sees `NO_SEAT` at `steps = 63`, succeeds); any cycle of length `1..=64` fails to see `NO_SEAT` within `seat_count` lookups and refuses `SupervisionCycle`!
+
+### Validation Precedence (`validate_policy`)
+1. `SeatCountOutOfBounds`: `seat_count == 0 || seat_count > 64`.
+2. `PolicyCorrupt`: any bit outside `valid_seat_mask(seat_count)` set in `is_guest`, `is_gateway`, `revoked_mask`, or any `observe_grants[i]`/`message_grants[i]` (`i < seat_count`).
+3. `validate_supervision`: `InvalidSupervisor` / `SelfSupervision` / `SupervisionCycle`.
+4. `MessageWithoutObserve`: any `i < seat_count` with `(message_grants[i] & !observe_grants[i]) != 0`.
+5. `GuestDirectGrantForbidden`:
+   - `(is_guest & is_gateway) != 0`, OR
+   - any `i < seat_count` with `supervisors[i] != NO_SEAT && has_bit(is_guest, supervisors[i])` (guests CANNOT supervise anyone!), OR
+   - any non-guest `i < seat_count` with `gateway_target[i] != NO_SEAT`, OR
+   - any guest `i < seat_count` where:
+     - if active (`!has_bit(revoked_mask, i)`): `gw = gateway_target[i]` fails `gw < seat_count && gw != i && has_bit(is_gateway, gw) && !has_bit(revoked_mask, gw)`, OR `observe_grants[i] != bit_of(gw)`, OR `message_grants[i] != bit_of(gw)`;
+     - if revoked: any bit outside `{gateway_target[i]}` set in `observe_grants[i]` or `message_grants[i]`.
+6. `SupervisorNotAuthorized`: any active non-guest `i < seat_count` with `p = supervisors[i] != NO_SEAT` where `has_bit(revoked_mask, p)` OR `!has_bit(observe_grants[i], p)` OR `!has_bit(message_grants[i], p)`.
+
+## 4. Closed Error Surface & Determinism
+
+All supervision functions are total, deterministic, zero-allocation, and bounded by `MAX_SEATS = 64` steps per seat. Note that `escalation_chain` is an internal-audit/compilation check invoked by `pulse-cli` ONLY under owner custody; an agent's `directory-view/v1` exposes ONLY the caller's authorized direct escalation endpoint (never disclosing upper hidden chain hops!).
+
+## 5. Honest Threat Model & Security Invariants
+
+- **No Vacuous Validator:** Proving `validate_supervision(n, sup) = Ok(()) ↔ WellFormedAcyclic(n, sup)` together with explicit `Ok(())` witnesses for `N=1`, multi-root forests, and `N=64` chains guarantees the validator neither misses cycles nor vacuously rejects valid topologies.
+- **Zero Guest-Supervision Divergence:** Prohibiting guest seats from acting as supervisors guarantees that non-guest supervisor chains never collide with guest gateway-only escalation boundaries.
+
+## 6. Conformance Matrix & Verification Gates
+
+| Rule ID | Lean Theorem (`PulseCore.Proofs`) | Extraction Binding |
+| --- | --- | --- |
+| `CP-SUP-001` | `PulseCore.Proofs.no_self_supervision` | `direct_call` (`pulse_core::supervision::validate_supervision`) |
+| `CP-SUP-002` | `PulseCore.Proofs.accepted_graph_acyclic` | `direct_call` (`pulse_core::supervision::validate_supervision`) |
+| `CP-SUP-003` | `PulseCore.Proofs.nonroot_has_authorized_escalation` | `direct_call` (`pulse_core::supervision::validate_policy`) |
+| `CP-SUP-004` | `PulseCore.Proofs.escalation_terminates` | `direct_call` (`pulse_core::supervision::escalation_chain`) |
+
+---
+
+### FSPEC-003: Pure Core Directed Routing, Guest Gateway Isolation, Local Refinement & Safe Bounded Rendering
+
+- **Key:** `FSPEC-003` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r1` (`rev_couhajf6rvgthszsefdjkt5q3y`)
+- **Grounded On:** `FSPEC-001`, `FSPEC-002`
+- **Supports:** `PROOF-001`, `SPEC-001`, `SPEC-003`, `SPEC-004`
+
+## 1. Abstract, Scope & Non-Goals
+
+This formal specification (`FSPEC-003`) defines the pure, zero-I/O directed routing authorization, guest gateway isolation, caller-local view routing refinement, strict identifier grammar validation, and prompt-injection-safe fixed-template guide rendering in `crates/pulse-core` (`#![no_std]`, `#![forbid(unsafe_code)]`, panic-free Rust Edition 2024). Every normative rule MUST be 100% machine-proven in Lean 4 (`PROOF-001`) with `0` `sorry`, `0` `conformance_only`, `0` `gap`, and standard axioms `{propext, Classical.choice, Quot.sound}` only.
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
+
+### Scope
+- Pure directed messaging mask (`effective_message_mask`) enforcing `message => observe`.
+- Pure full-graph route adjudication (`check_route`) enforcing default-deny grants, hidden-target indistinguishability, and guest gateway-only restriction.
+- Pure caller-local route adjudication (`check_local_route`) over a caller's precomputed `directory-view/v1` facts, proven equivalent to `check_route` for every stable target (including guest gateway alias matching).
+- Strict identifier validation (`validate_label`) rejecting all control bytes, ANSI/OSC escapes, CR/LF, whitespace, path separators, `..`, and non-ASCII bytes.
+- Bounded fixed-template guide rendering (`render_guide_block`) emitting strictly `<= 1024` bytes (maximal non-guest template arithmetically bounded at `590 <= 1024` bytes) and `<= 6` peers with proven exact template equality and authorized label provenance.
+
+### Non-Goals & Out-of-Scope Boundaries
+- Transport delivery, UDS framing, acknowledgement correlation IDs, and advisory readiness collection are strictly out of scope (`SPEC-003`, `SPEC-004`).
+
+## 2. Terminology & Numbered Rule Inventory
+
+Every rule below MUST be 100% machine-proven in `PROOF-001` with `0` `conformance_only` and `0` `gap`:
+
+| Rule ID | Symbol | State | Normative Requirement |
+| --- | --- | --- | --- |
+| `CP-RTE-001` | `pulse_core::routing::effective_message_mask` | `decided` | **Message Implies Observe (`message_implies_observe`):** `effective_message_mask(g, c)` MUST enforce unified caller precedence (`SeatCountOutOfBounds > CallerUnknown > Revoked`), and whenever `effective_observe_mask(g, c) == Ok(obs)` and `effective_message_mask(g, c) == Ok(msg)`, `msg` MUST equal `obs & g.message_grants[c] & !bit_of(c)`, guaranteeing `(msg & !obs) == 0` and `!has_bit(msg, c)` unconditionally for every graph `g` and caller `c`. |
+| `CP-RTE-002` | `pulse_core::routing::check_route` | `decided` | **Route Requires Grant (`route_requires_grant`):** `check_route(g, c, t)` MUST enforce unified caller precedence (`SeatCountOutOfBounds > CallerUnknown > Revoked`), refuse `AccessDenied` whenever `t >= g.seat_count`, `t == c`, or `!has_bit(obs, t)` (hidden, revoked, and nonexistent targets indistinguishable), refuse `RouteDenied` whenever `has_bit(obs, t)` but `!has_bit(msg, t)`, and return `Ok(RouteDecision { caller: c, target: t, mode })` iff `has_bit(obs, t) && has_bit(msg, t)` (with `mode = GatewayOnly` for guests, `AskSupervisor` when `!guest && t == g.supervisors[c]`, else `AskPeer`). |
+| `CP-RTE-003` | `pulse_core::routing::check_route` | `decided` | **Guest Gateway Only (`guest_gateway_only`):** For every active guest caller `c`, `check_route(g, c, t)` MUST return `Ok(d)` ONLY when `t == g.gateway_target[c]`, `t < g.seat_count`, `has_bit(g.is_gateway, t)`, `!has_bit(g.revoked_mask, t)`, `has_bit(g.observe_grants[c], t)`, `has_bit(g.message_grants[c], t)`, and `d.mode == RouteMode::GatewayOnly`; ANY other target `t` MUST return `Err(CoreError::AccessDenied)`. |
+| `CP-RTE-004` | `pulse_core::render::validate_label` | `decided` | **Projected Label Safety (`projected_label_safe`):** `validate_label(label)` MUST return `Ok(())` iff `1 <= label.len <= 64`, `label.bytes[0]` is ASCII lowercase/digit `[a-z0-9]`, every `label.bytes[i]` (`i < label.len`) is in `[a-z0-9._-]`, and no adjacent pair `(label.bytes[i], label.bytes[i+1])` equals `(b'.', b'.')`. Whenever `validate_label(label) == Ok(())`, NO byte in `0..label.len` is `< 0x20` (NUL, LF, CR, ESC, TAB), `0x20` (space), `/` (`0x2f`), `\` (`0x5c`), `0x7f` (DEL), or `>= 0x80`. |
+| `CP-RTE-005` | `pulse_core::render::render_guide_block` | `decided` | **Bounded Safe Fixed-Template Guide Rendering (`projection_bounded`):** `render_guide_block(input)` MUST validate `input.caller`, `input.escalation_label` (when `has_escalation`), and every `input.peers[0..peer_count]` (when `!is_guest`) via `validate_label`, reject `peer_count > 6` or `is_guest && (peer_count != 0 || peers_truncated)` with `RenderBudgetExceeded`, and for EVERY valid input MUST succeed (`Ok(RenderedGuide)` — never overflowing because maximal non-guest template is `590 <= 1024` bytes) with `len <= 1024`, `peer_count <= 6`, byte-for-byte equality to the fixed canonical template over strictly the supplied authorized labels (omitting `Supervisor` and `Peers` for guests), and every emitted byte in `0..len` strictly printable ASCII `0x20..=0x7e` or template `\n` (`0x0a`). |
+| `CP-RTE-006` | `pulse_core::routing::check_local_route` | `decided` | **Local-View Routing Refinement (`local_route_refines_full_route`):** `check_local_route(caller_is_guest, target_is_self, target_matches_gateway, target_is_supervisor, target_observed, target_messageable)` MUST match `check_route(g, c, t)`'s exact `Ok(RouteMode)` or `Err(AccessDenied | RouteDenied)` verdict for EVERY active `(g, c, t)` when instantiated from `project_view(g, c)` (including guest alias lookup against `gateway.alias` and non-guest lookup against `supervisor` / `peers`). |
+
+## 3. State Machine, Verdict Semantics & Data Model
+
+```rust
+#[derive(Clone, Copy)]
+pub enum RouteMode {
+    AskSupervisor,
+    AskPeer,
+    GatewayOnly,
+}
+
+#[derive(Clone, Copy)]
+pub struct RouteDecision {
+    pub caller: u8,
+    pub target: u8,
+    pub mode: RouteMode,
+}
+
+#[derive(Clone, Copy)]
+pub struct LabelBuf {
+    pub bytes: [u8; 64],
+    pub len: u8,
+}
+
+#[derive(Clone, Copy)]
+pub struct GuideRenderInput {
+    pub caller: LabelBuf,
+    pub is_guest: bool,
+    pub has_escalation: bool,
+    pub escalation_label: LabelBuf,
+    pub peer_count: u8,             // 0..=6 (MUST be 0 for guests)
+    pub peers: [LabelBuf; 6],
+    pub peers_truncated: bool,      // MUST be false for guests
+}
+
+#[derive(Clone, Copy)]
+pub struct RenderedGuide {
+    pub buf: [u8; 1024],
+    pub len: u16,
+    pub peer_count: u8,
+}
+```
+
+### Fixed Canonical Guide Template (Exact Bytes)
+- Header: `"## Fleet Surroundings\n"` (22 bytes)
+- Line 2: `"Me          "` (12 bytes) + `<caller>` (1..=64 bytes) + `"\n"` (1 byte)
+- Line 3 (when `has_escalation`):
+  - non-guest: `"Supervisor  "` (12 bytes) + `<escalation_label>` (1..=64 bytes) + `"\n"` (1 byte)
+  - guest: `"Gateway     "` (12 bytes) + `<escalation_label>` (1..=64 bytes) + `"\n"` (1 byte)
+- Line 4 (non-guest only, when `peer_count > 0`):
+  - `"Peers       "` (12 bytes) + `<p0>` + `", <p1>"` ... (up to 6 peers, at most `6*64 + 5*2 = 394` bytes) + optional `", +more"` (7 bytes when `peers_truncated`) + `"\n"` (1 byte)
+- Maximal non-guest length: `22 + (12+64+1) + (12+64+1) + (12+394+7+1) = 590 bytes <= 1024`!
+- Maximal guest length: `22 + (12+64+1) + (12+64+1) = 176 bytes <= 1024`!
+
+## 4. Closed Error Surface & Exact Public Core API Inventory
+
+Every public function in `crates/pulse-core` (11 total) maps directly to proven `FSPEC-001`–`FSPEC-003` theorems and is called directly in production by `crates/pulse-cli`:
+1. `visibility::effective_observe_mask` (`CP-VIS-001`)
+2. `visibility::can_observe` (`CP-VIS-002`)
+3. `visibility::project_view` (`CP-VIS-003`, `CP-VIS-004`)
+4. `supervision::validate_supervision` (`CP-SUP-001`, `CP-SUP-002`)
+5. `supervision::validate_policy` (`CP-SUP-003`)
+6. `supervision::escalation_chain` (`CP-SUP-004`)
+7. `routing::effective_message_mask` (`CP-RTE-001`)
+8. `routing::check_route` (`CP-RTE-002`, `CP-RTE-003`)
+9. `routing::check_local_route` (`CP-RTE-006`)
+10. `render::validate_label` (`CP-RTE-004`)
+11. `render::render_guide_block` (`CP-RTE-005`)
+
+All internal helpers (`bit_of`, `has_bit`, `valid_seat_mask`, `walk_to_root`, `push_byte`, `push_slice`, `push_label`) are `pub(crate)`.
+
+## 5. Honest Threat Model & Security Invariants
+
+- **Structural Prompt-Injection Immunity:** Fixed template + `[a-z0-9][a-z0-9._-]{0,63}` (no `..`) guarantees zero newlines, ESC/ANSI/OSC, CR, NUL, quotes, spaces, or markdown header injection from any label. Semantic LLM behavior remains outside formal proof.
+- **Hidden-Target Oracle Closure:** Both `check_route` and `check_local_route` return identical `AccessDenied` for nonexistent, revoked, and hidden targets.
+
+## 6. Conformance Matrix & Verification Gates
+
+| Rule ID | Lean Theorem (`PulseCore.Proofs`) | Extraction Binding |
+| --- | --- | --- |
+| `CP-RTE-001` | `PulseCore.Proofs.message_implies_observe` | `direct_call` (`pulse_core::routing::effective_message_mask`) |
+| `CP-RTE-002` | `PulseCore.Proofs.route_requires_grant` | `direct_call` (`pulse_core::routing::check_route`) |
+| `CP-RTE-003` | `PulseCore.Proofs.guest_gateway_only` | `direct_call` (`pulse_core::routing::check_route`) |
+| `CP-RTE-004` | `PulseCore.Proofs.projected_label_safe` | `direct_call` (`pulse_core::render::validate_label`) |
+| `CP-RTE-005` | `PulseCore.Proofs.projection_bounded` | `direct_call` (`pulse_core::render::render_guide_block`) |
+| `CP-RTE-006` | `PulseCore.Proofs.local_route_refines_full_route` | `direct_call` (`pulse_core::routing::check_local_route`) |
+
+---
+
+## 4. Formal Proofs & Theorem Suites (PROOFs)
+
+### PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003)
+
+- **Key:** `PROOF-001` · **Type:** `proof` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r1` (`rev_xymk77hjedkzu4pcamoitdnzm4`)
+- **Grounded On:** `FSPEC-001`, `FSPEC-002`, `FSPEC-003`
+
+## 1. Scope & Non-Goals
+
+This proof specification (`PROOF-001`) establishes machine-checked Lean 4 verification for `FSPEC-001`, `FSPEC-002`, and `FSPEC-003` over the `#![no_std]` `#![forbid(unsafe_code)]` Rust crate `crates/pulse-core` using Charon/Aeneas extraction (`lean/PulseCore/PulseCore.lean`), pure functional specification (`lean/PulseCore/SpecModel.lean`), code-in-Lean refinement (`lean/PulseCore/Refinement.lean`), exported core theorems (`lean/PulseCore/Proofs.lean`), and transitive kernel axiom verification (`lean/PulseCore/CheckAxioms.lean`).
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
+
+### Scope
+- Extraction of 100% of `crates/pulse-core` pure decision functions (60 transparent Aeneas definitions, 0 warnings, 0 errors, 0 Aeneas drift).
+- Full functional equivalence proofs (`Refinement.lean`) equating every extracted Aeneas function (`pulse_core::visibility::*`, `pulse_core::supervision::*`, `pulse_core::routing::*`, `pulse_core::render::*`) with its pure Lean specification in `SpecModel.lean`.
+- Exported Lean 4 theorems (`Proofs.lean`) covering all 14 normative `FSPEC-001..003` rules (`CP-VIS-001..004`, `CP-SUP-001..004`, `CP-RTE-001..006`) whose elaborated types directly reference the extracted Aeneas functions (`binding_kind = "direct_call"`).
+- Kernel axiom gate (`CheckAxioms.lean`) verifying that all 14 exported theorems depend strictly on Lean standard axioms (`propext`, `Classical.choice`, `Quot.sound`) with zero `sorry`, zero `axiom`, zero `admit`, and zero `native_decide`.
+- Strict reverse-call shell-seam audit (`--strict-fspec --strict-shell-seam`) verifying that `crates/pulse-cli` calls proven `pulse_core` decision entrypoints with zero unaudited dependent crates, zero uncalled direct proofs, and zero unproven core callers.
+
+### Non-Goals
+- Operating-system FFI (`LOCAL_PEERCRED`/`SO_PEERCRED`), descriptor-anchored filesystem custody, TOML/JSON parsing, and 25 ms Unix socket readiness probing belong strictly to `SPEC-001..004` and executable conformance suites `CONF-001..004` in `crates/pulse-cli`.
+- Per-commit attestation digests (`commit_sha`, `proof_tree_sha256`, `verifier_sha256`) are recorded strictly in non-cyclic `PATT-*` records and MUST NOT be cycled into `FSPEC-*`, `SPEC-*`, or `PROOF-001`.
+
+## 2. Terminology & Rules
+
+- **Aeneas Drift (`0` required):** Fresh Charon + Aeneas extraction of `crates/pulse-core` MUST match tracked `lean/PulseCore/PulseCore.lean` byte-for-byte.
+- **Direct-Call Binding:** Every exported theorem in `lean/PulseCore/Proofs.lean` MUST name the extracted Aeneas symbol listed in `lean/proof-manifest.json` (`binding_kind = "direct_call"`).
+- **Zero-Warning Lean Build:** `lake build --wfail` over `PulseCore` MUST succeed with zero errors and zero warnings across all five modules (`PulseCore.PulseCore`, `PulseCore.SpecModel`, `PulseCore.Refinement`, `PulseCore.Proofs`, `PulseCore.CheckAxioms`).
+- **Standard Axioms Only:** Every transitive dependency reported by `Lean.collectAxioms` across all 14 theorems MUST lie within `[propext, Classical.choice, Quot.sound]`.
+
+## 3. State Machine & Verification Pipeline
+
+1. **Extract:** Charon compiles `crates/pulse-core` to LLBC; Aeneas translates LLBC into `lean/PulseCore/PulseCore.lean` (60/60 transparent functions).
+2. **Refine:** `lean/PulseCore/Refinement.lean` proves total termination and input/output equality (`loop_eq_of_measure`) between each extracted Aeneas function and `lean/PulseCore/SpecModel.lean`.
+3. **Prove:** `lean/PulseCore/Proofs.lean` proves all 14 `FSPEC-001..003` security and liveness properties over `SpecModel.lean` and transports them across `Refinement.lean` onto the extracted Aeneas symbols.
+4. **Gate Axioms:** `lean/PulseCore/CheckAxioms.lean` runs `#eval` with `Lean.collectAxioms` over all 14 exported theorems and fails closed on any non-standard axiom.
+5. **Audit Shell Seam & Emit Attestation:** `TOOL-001` (`rust-test proof-tree --strict-fspec --strict-shell-seam`) verifies zero Aeneas drift, zero Lean warnings, live Axiloom `spec_rev_id` freshness, 100% FSPEC coverage (`0` gaps, `0` FSPEC `conformance_only`), reverse-call shell-seam completeness, and full `CONF-001..004` execution.
+
+## 4. Closed Contract & Refusal Codes
+
+Verification MUST fail closed on any of the following conditions:
+- `AENEAS_DRIFT`: regenerated `PulseCore.lean` differs from tracked file.
+- `LAKE_BUILD_FAILED`: any Lean compilation error, `sorry`, or linter/deprecation warning.
+- `AXIOM_VIOLATION`: any transitive axiom outside `[propext, Classical.choice, Quot.sound]`.
+- `FSPEC_GAP` / `STRICT_FSPEC_VIOLATION`: any `FSPEC-001..003` rule unmapped or downgraded to `conformance_only`.
+- `SHELL_SEAM_VIOLATION`: any unaudited dependent crate, uncalled direct proof, unproven called `pulse_core` function, or unwaived unresolved seam call.
+- `ATTESTATION_DRIFT`: re-verified proof tree fails to match committed schema v3 attestation (`lean/proof-attestation.json`).
+
+## 5. Honest Threat Model
+
+- **Trusted Computing Base (TCB):** Rust compiler (`rustc`), Charon + Aeneas translator (`b434e6e8`), Lean 4.36.0 kernel, and pinned `rust-test` verifier binary (verified by SHA-256).
+- **Residual Boundary Risks:** Bugs in `crates/pulse-cli` I/O, kernel peercred FFI, or OS filesystem permissions fall outside the Lean proof boundary and are mitigated through `CONF-001..004`, negative-case boundary testing, and independent security review.
+
+## 6. Conformance & Theorem Matrix
+
+| Rule ID | Spec | Rust Symbol (`crates/pulse-core`) | Aeneas Definition | Exported Lean Theorem (`PulseCore.Proofs`) |
+| --- | --- | --- | --- | --- |
+| `CP-VIS-001` | `FSPEC-001` | `pulse_core::visibility::effective_observe_mask` | `visibility.effective_observe_mask` | `default_deny` |
+| `CP-VIS-002` | `FSPEC-001` | `pulse_core::visibility::can_observe` | `visibility.can_observe` | `projection_sound` |
+| `CP-VIS-003` | `FSPEC-001` | `pulse_core::visibility::project_view` | `visibility.project_view` | `projection_complete` |
+| `CP-VIS-004` | `FSPEC-001` | `pulse_core::visibility::project_view` | `visibility.project_view` | `hidden_graph_noninterference` |
+| `CP-SUP-001` | `FSPEC-002` | `pulse_core::supervision::validate_supervision` | `supervision.validate_supervision` | `no_self_supervision` |
+| `CP-SUP-002` | `FSPEC-002` | `pulse_core::supervision::validate_supervision` | `supervision.validate_supervision` | `accepted_graph_acyclic` |
+| `CP-SUP-003` | `FSPEC-002` | `pulse_core::supervision::validate_policy` | `supervision.validate_policy` | `nonroot_has_authorized_escalation` |
+| `CP-SUP-004` | `FSPEC-002` | `pulse_core::supervision::escalation_chain` | `supervision.escalation_chain` | `escalation_terminates` |
+| `CP-RTE-001` | `FSPEC-003` | `pulse_core::routing::effective_message_mask` | `routing.effective_message_mask` | `message_implies_observe` |
+| `CP-RTE-002` | `FSPEC-003` | `pulse_core::routing::check_route` | `routing.check_route` | `route_requires_grant` |
+| `CP-RTE-003` | `FSPEC-003` | `pulse_core::routing::check_route` | `routing.check_route` | `guest_gateway_only` |
+| `CP-RTE-004` | `FSPEC-003` | `pulse_core::render::validate_label` | `render.validate_label` | `projected_label_safe` |
+| `CP-RTE-005` | `FSPEC-003` | `pulse_core::render::render_guide_block` | `render.render_guide_block` | `projection_bounded` |
+| `CP-RTE-006` | `FSPEC-003` | `pulse_core::routing::check_local_route` | `routing.check_local_route` | `local_route_refines_full_route` |
+
+---
+
+## 5. Normative Specifications (RFC 2119 / RFC 8174)
+
+### SPEC-001: Topology Input, Owner-Held TOML Policy, Immutable Generation Publication & Immediate Revocation
+
+- **Key:** `SPEC-001` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r1` (`rev_flpn7dc2nwdei235losiu4jbsy`)
+- **Grounded On:** `FSPEC-001`, `FSPEC-002`, `FSPEC-003`
+- **Supports:** `CONF-001`, `SPEC-002`
+
+## 1. Abstract, Scope & Non-Goals
+
+This specification (`SPEC-001`) defines the minimal owner-side topology export (`topology-export/v1`), private owner-held TOML policy (`pulse-policy/v1`), descriptor-anchored custody, validation over `pulse-core`, immutable generation-directory atomic publication (`curator-pulse compile`), and immediate authoritative revocation (`curator-pulse revoke`).
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
+
+### Scope
+- Minimal `topology-export/v1` JSON schema (seat IDs, optional direct supervisor, closed seat class — zero workspace paths, zero legacy product-card fields).
+- Private `pulse-policy/v1` TOML schema (`deny_unknown_fields`, max `256 KiB`, owner-only regular file, descriptor-anchored custody).
+- Canonical lexicographic seat-ID index assignment into `pulse_core::PolicyGraph`, validated via `pulse_core::supervision::{validate_supervision, validate_policy, escalation_chain}` and `pulse_core::render::validate_label`.
+- Immutable generation-directory publication (`<store>/generations/gen-<NNNNNNNN>/`) switched atomically by a single owner-only pointer (`<store>/current.json`) rejecting generation rollback (`new_gen <= prior_gen`), plus an independent authoritative revocation ledger (`<store>/revocations.json`) that takes effect immediately even when replacement policy is not yet valid/published.
+- Per-principal read-only export (`<store>/principals/<seat>/view.json`) containing ZERO global `policy_generation`, ZERO sibling filenames, and ZERO hidden seat IDs.
+
+### Non-Goals & Out-of-Scope Boundaries
+- **External Environment Manager (Out of Scope):** Authoritative for seat membership and direct supervisor topology; emits `topology-export/v1`.
+- **Retired Legacy Cards:** `product-card/v3|v4|v5`, `company-card/v1`, converters, and public-key decoders are permanently excluded.
+
+## 2. Terminology & Numbered Rule Inventory
+
+| Rule ID | State | Normative Requirement |
+| --- | --- | --- |
+| `CP-POL-001` | `decided` | `topology-export/v1` MUST enforce `deny_unknown_fields`, require `schema == "topology-export/v1"`, `1 <= seats.len() <= 64`, unique seat IDs passing `pulse_core::render::validate_label`, closed `class` in `{"operator", "lead", "worker", "guest", "gateway"}`, optional `supervisor` referencing a declared seat ID, and MUST be read through descriptor-anchored `O_NOFOLLOW` custody with bounded read `<= 262144 + 1` bytes (`topology_invalid` / `input_too_large` / `input_custody`). |
+| `CP-POL-002` | `decided` | `pulse-policy/v1` TOML MUST enforce `deny_unknown_fields`, require `schema == "pulse-policy/v1"`, `policy_generation >= 1`, descriptor-anchored `O_NOFOLLOW` `0o600` regular-file custody bounded at `<= 262144` bytes, validate every contour/domain/tool/gateway-alias/seat identifier via `pulse_core::render::validate_label`, deduplicate & lexicographically sort per-seat `domains` (`<= 8`) and `tools` (`<= 8`), enforce class/execution_class consistency (`guest <-> guest`, `operator <-> owner`), and reject undeclared seat references (`policy_invalid`). |
+| `CP-POL-003` | `decided` | Policy compilation MUST be strictly default-deny: contours, domains, and tools MUST NEVER synthesize implicit grants. Every directed grant MUST appear explicitly in `[[grants]]` (rejecting duplicate `(from, to)` pairs; `[[grants]]` MUST include the exact observe+message grant for each active non-root non-guest's supervisor and each active guest's designated gateway, and zero additional grants for guests). Compiled `PolicyGraph` MUST pass `pulse_core::supervision::validate_supervision`, `pulse_core::supervision::validate_policy`, and `pulse_core::supervision::escalation_chain` for all active seats before any publication occurs. |
+| `CP-POL-004` | `decided` | `curator-pulse compile` MUST stage an entire immutable generation directory `<store>/generations/gen-<NNNNNNNN>.tmp.<pid>/` (`seats/<seat>.json`, owner-only `meta.json`), `fsync` every file and directory, rename into `<store>/generations/gen-<NNNNNNNN>/`, verify monotonic `policy_generation > prior_active_generation` (refusing rollback with `generation_rollback`), atomically publish per-principal `<store>/principals/<seat>/view.json`, and atomically swap `<store>/current.json` (`temp + fsync + rename + dir fsync`). Any validation or I/O error MUST leave the prior committed generation and `current.json` completely untouched and clean up uncommitted `.tmp` staging. Public `<seat>.json` MUST omit global `policy_generation` and internal gateway seat IDs (for guests) so hidden-only edits yield byte-identical projections. |
+| `CP-POL-005` | `decided` | `curator-pulse revoke --store <DIR> --seat <SEAT>` MUST immediately and atomically append `<SEAT>` to `<store>/revocations.json` AND replace `<store>/principals/<seat>/view.json` with a fail-closed `directory-revoked/v1` tombstone (`{"schema":"directory-revoked/v1","seat":"<SEAT>"}`), taking effect immediately even if a pending policy edit fails validation (e.g. revoking a supervisor before dependents are re-parented). Compiling a policy with `revoked` seats MUST omit revoked seats from all peers' views, write revoked tombstones for revoked seats, and delete removed seats from new generations (with stale/missing/mixed generation refusal). |
+
+## 3. State Machine, Verdict Semantics & Data Model
+
+### Normative Valid Positive Example (`topology-export/v1` + `pulse-policy/v1`)
+```json
+{
+  "schema": "topology-export/v1",
+  "generation": 1,
+  "seats": [
+    { "id": "seat-root", "class": "operator" },
+    { "id": "seat-alpha", "supervisor": "seat-root", "class": "lead" },
+    { "id": "seat-gw", "supervisor": "seat-root", "class": "gateway" },
+    { "id": "seat-guest", "supervisor": "seat-root", "class": "guest" }
+  ]
+}
+```
+```toml
+schema = "pulse-policy/v1"
+policy_generation = 1
+revoked = []
+
+[contours]
+contour-core = ["seat-root", "seat-alpha", "seat-gw"]
+contour-guest = ["seat-guest"]
+
+[domains]
+seat-alpha = ["domain-core"]
+
+[tools]
+seat-alpha = ["tool-cli"]
+
+[[grants]]
+from = "seat-alpha"
+to = "seat-root"
+observe = true
+message = true
+
+[[grants]]
+from = "seat-gw"
+to = "seat-root"
+observe = true
+message = true
+
+[[grants]]
+from = "seat-guest"
+to = "seat-gw"
+observe = true
+message = true
+
+[[gateways]]
+guest = "seat-guest"
+gateway = "seat-gw"
+alias = "gw-public"
+
+[[principals]]
+uid = 501
+seat = "seat-root"
+execution_class = "owner"
+
+[[principals]]
+uid = 502
+seat = "seat-alpha"
+execution_class = "isolated_worker"
+
+[[principals]]
+uid = 503
+seat = "seat-gw"
+execution_class = "isolated_worker"
+
+[[principals]]
+uid = 504
+seat = "seat-guest"
+execution_class = "guest"
+```
+
+## 4. Closed Wire / CLI / Config Contract & Deterministic Refusal Codes
+
+- Owner commands:
+  - `curator-pulse compile --topology <PATH> --policy <PATH> --store <DIR>`
+  - `curator-pulse revoke --store <DIR> --seat <SEAT>`
+- Deterministic refusal codes (exit `1`, stderr `ERR <code>`, empty stdout):
+  - `input_custody`, `input_too_large`, `topology_invalid`, `policy_invalid`, `duplicate_seat`, `duplicate_grant`, `unknown_seat_ref`, `seat_count_out_of_bounds`, `self_supervision`, `supervision_cycle`, `message_without_observe`, `guest_direct_grant_forbidden`, `supervisor_not_authorized`, `label_invalid`, `render_budget_exceeded`, `generation_rollback`, `atomic_publish_failed`.
+- Usage errors exit `2` (`ERR usage`).
+
+## 5. Honest Threat Model & Security Invariants
+
+- **Bounded Parsing:** Bounded `.take(262144 + 1)` read after `openat(..., O_NOFOLLOW)` + `fstat` prevents oversized/TOCTOU TOML/JSON DoS.
+- **Crash-Safe Atomic Generation Switch:** Readers consult strictly `current.json` -> immutable `generations/gen-<N>/` + `revocations.json`; crashes mid-compile leave only ignored `.tmp` directories and preserve the last consistent generation.
+- **True End-to-End Noninterference:** Omitting global `policy_generation` and internal guest gateway IDs from public `directory-view/v1` guarantees that hidden-seat edits or gateway rebinding under the same alias leave unaffected seats' projection JSON byte-identical!
+
+## 6. Conformance Matrix & Verification Gates
+
+| Rule ID | Conformance Suite | Test Symbol (`crates/pulse-cli`) |
+| --- | --- | --- |
+| `CP-POL-001` | `CONF-001` | `cp_pol_001_topology_schema_bounds_and_hygiene` |
+| `CP-POL-002` | `CONF-001` | `cp_pol_002_policy_toml_strict_parsing_and_custody` |
+| `CP-POL-003` | `CONF-001` | `cp_pol_003_complete_64x64_matrix_and_default_deny` |
+| `CP-POL-004` | `CONF-001` | `cp_pol_004_atomic_generation_publish_and_reindexed_noninterference` |
+| `CP-POL-005` | `CONF-001` | `cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal` |
+
+---
+
+### SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation
+
+- **Key:** `SPEC-002` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r1` (`rev_pboss6p6doelgkx2yqziicaq64`)
+- **Grounded On:** `FSPEC-001`, `SPEC-001`
+- **Supports:** `CONF-002`, `SPEC-003`, `SPEC-004`
+
+## 1. Abstract, Scope & Non-Goals
+
+This specification (`SPEC-002`) defines kernel principal authentication (`LOCAL_PEERCRED` on macOS, `SO_PEERCRED` on Linux, and verified invoking UID custody for standalone CLI execution), continuous descriptor-anchored (`dirfd`/`openat`/`O_NOFOLLOW`) projection custody, execution-class authority separation, owner-store vs per-principal isolation, and fail-closed refusal semantics.
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
+
+### Scope
+- Kernel peer credential extraction (`peer_uid` via `LOCAL_PEERCRED` / `SO_PEERCRED`) returning a sealed `VerifiedPeerUid` type for UDS-authenticated seams.
+- Standalone CLI identity verification requiring `getuid() == geteuid()` (refusing setuid mismatches with `os_principal`).
+- Owner store (`0o700`, owner-only `current.json`, `revocations.json`, `generations/`, policy) strictly separated from isolated per-principal read-only delivery (Mode A: trusted Host reading owner store after `LOCAL_PEERCRED`/`SO_PEERCRED`; Mode B: per-principal read-only directory `<store>/principals/<seat>/view.json` containing zero sibling filenames or global manifests).
+- Honest four-class authority matrix (`owner`, `same_uid_lead`, `isolated_worker`, `guest`) where `same_uid_lead` is explicitly convenience-only (`adversarial_isolation: false`, never certified for strong cross-contour confidentiality).
+- Continuous descriptor-anchored filesystem resolution (`openat` component-by-component with `O_NOFOLLOW`, `fstat` per descriptor, bounded `take(cap + 1)` read).
+
+### Non-Goals & Out-of-Scope Boundaries
+- OS user creation, macOS sandbox profiles, Linux namespaces, and Session Host control-socket ACLs are deployment/host obligations outside Pulse.
+
+## 2. Terminology & Numbered Rule Inventory
+
+| Rule ID | State | Normative Requirement |
+| --- | --- | --- |
+| `CP-AUTH-001` | `decided` | **Zero-Weight Ambient Claims:** Environment variables (`CURATOR_PULSE_AGENT`, `A2A_AGENT`, `USER`, etc.), working directory, profile names, CLI flags, and `AttachmentRequest.seat` MUST carry **zero authorization weight**. Authoritative delivery checks MUST NEVER accept a caller-supplied `--caller-uid` from argv; principal identity MUST derive strictly from a kernel-authenticated `VerifiedPeerUid` (`LOCAL_PEERCRED`/`SO_PEERCRED` or verified invoking `getuid() == geteuid()`). |
+| `CP-AUTH-002` | `decided` | **Continuous Descriptor-Anchored Custody & Peercred:** `peercred.rs` (the sole narrow audited platform FFI module in `crates/pulse-cli`, keeping `crates/pulse-core` strictly `#![forbid(unsafe_code)]`) MUST extract kernel peer UID via `LOCAL_PEERCRED` (macOS) / `SO_PEERCRED` (Linux) with strict return/length checks. All file opens (topology, policy, store, `current.json`, `revocations.json`, views) MUST anchor at a trusted root directory descriptor, walk relative components via `openat(..., O_NOFOLLOW | O_CLOEXEC)`, verify `fstat` on each opened descriptor (regular file/directory, non-group/world-writable, expected ownership), and bound reads to `MAX_POLICY_FILE_BYTES + 1` bytes (`input_custody` / `input_too_large`). |
+| `CP-AUTH-003` | `decided` | **Execution-Class & Administrative Authority Separation:** `isolated_worker` and `guest` principals MUST bind injectively (`1:1` `uid -> seat`, refusing duplicate UID binding with `caller_ambiguous`), MUST NOT share a UID with `owner` administrative authority, and report `adversarial_isolation: true` ONLY under OS-isolated UID custody. `same_uid_lead` (cooperative leads sharing an owner UID) MUST report `trust_boundary: "same_uid_cooperative"` and `adversarial_isolation: false`, treated strictly as convenience with restricted cross-contour access withheld until real cross-UID isolation is deployed. Unmapped UIDs MUST refuse `caller_unknown`. |
+| `CP-AUTH-004` | `decided` | **Path-Traversal, Symlink, Isolated-Reader & Revocation Enforcement:** Seat/target identifiers MUST pass `pulse_core::render::validate_label` before any path construction (rejecting `..`, `/`, `\`, NUL, control bytes). Isolated readers MUST NEVER require read access to the owner's global manifest, sibling projection filenames, or policy file; loading a `directory-revoked/v1` tombstone or any seat listed in `revocations.json` MUST fail closed (`revoked`, exit `1`, empty stdout). |
+
+## 3. State Machine, Verdict Semantics & Data Model
+
+### Principal Execution Classes
+| Execution Class | Topology Class Allowed | Identity Source | Trust Boundary | Restricted Contour Access |
+| --- | --- | --- | --- | --- |
+| `owner` | `operator` | Owner UID + explicit admin CLI (`compile`, `revoke`, `simulate-route`) | `owner_admin` | Administrative only; disjoint from agent views |
+| `same_uid_lead` | `lead`, `worker`, `gateway` | Cooperative owner-provisioned seat view | `same_uid_cooperative` (`adversarial_isolation: false`) | **Withheld** (convenience only) |
+| `isolated_worker` | `lead`, `worker`, `gateway` | Kernel `VerifiedPeerUid` (1:1 UID -> seat) | `os_uid_isolated` (`adversarial_isolation: true`) | Permitted per verified `pulse-core` policy |
+| `guest` | `guest` | Kernel `VerifiedPeerUid` (1:1 UID -> guest) | `os_uid_guest` (`adversarial_isolation: true`) | Gateway-only per `FSPEC-003` |
+| Unknown / Ambiguous | none | Unmapped / duplicate isolated UID | none | **DENY ALL** (`caller_unknown` / `caller_ambiguous`) |
+
+## 4. Closed Wire / CLI / Config Contract & Deterministic Refusal Codes
+
+- Refusal codes (exit `1`, stderr `ERR <code>`, empty stdout):
+  - `os_principal`, `caller_unknown`, `caller_ambiguous`, `principal_mismatch`, `input_custody`, `input_too_large`, `view_invalid`, `revoked`, `access_denied`.
+- `crates/pulse-core` enforces `#![forbid(unsafe_code)]`; `crates/pulse-cli` enforces `#![deny(unsafe_code)]` with narrow `#[allow(unsafe_code)]` confined strictly to `crates/pulse-cli/src/peercred.rs` and `crates/pulse-cli/src/custody.rs` (`openat`/`O_NOFOLLOW`/`fstat` syscalls).
+
+## 5. Honest Threat Model & Security Invariants
+
+- **TOCTOU & Symlink Resistance:** Descriptor-anchored `openat` with `O_NOFOLLOW` + `fstat` on the actual opened FD + bounded `.take(cap + 1)` eliminates pathname-swap TOCTOU and symlink-chain traversal races.
+- **Zero-Leak Isolated Custody:** In Mode A (Host-mediated) and Mode B (per-principal read-only directory), an isolated guest or worker cannot list sibling seat filenames, read the owner's `current.json` generation counter, or read `pulse-policy/v1`.
+- **Honest Test Boundary:** Same-UID unit/socketpair tests verify kernel `LOCAL_PEERCRED`/`SO_PEERCRED` extraction and UID-mapping logic; certifying real cross-contour isolation in production requires actual multi-UID OS deployment acceptance.
+
+## 6. Conformance Matrix & Verification Gates
+
+| Rule ID | Conformance Suite | Test Symbol (`crates/pulse-cli`) |
+| --- | --- | --- |
+| `CP-AUTH-001` | `CONF-002` | `cp_auth_001_ambient_env_cwd_arg_spoofing_ignored_and_refused` |
+| `CP-AUTH-002` | `CONF-002` | `cp_auth_002_peercred_uds_and_dirfd_custody_checks` |
+| `CP-AUTH-003` | `CONF-002` | `cp_auth_003_execution_class_isolation_and_ambiguous_denial` |
+| `CP-AUTH-004` | `CONF-002` | `cp_auth_004_symlink_traversal_and_revocation_fail_closed` |
+
+---
+
+### SPEC-003: directory-view/v1, Strict SPEC-025 slot=directory Integration, Guide Rendering & Standalone CLI
+
+- **Key:** `SPEC-003` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r1` (`rev_4imfak3cozxr63hpy7k66xmgeq`)
+- **Grounded On:** `FSPEC-003`, `SPEC-002`
+- **Supports:** `CONF-003`, `SPEC-004`
+
+## 1. Abstract, Scope & Non-Goals
+
+This specification (`SPEC-003`) defines the noninterfering `directory-view/v1` projection schema, optional `SPEC-025` `attachment-provider/v1` (`slot=directory`, `provider=curator-pulse`, `env: {}`) integration, fixed bounded Host guide rendering, and the standalone `curator-pulse` CLI (`whoami`, `peers`, `route <target>`, `guide`, `compile`, `revoke`, `attach-provider`, `simulate-route`).
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
+
+### Scope
+- Closed, noninterfering `directory-view/v1` JSON document (`deny_unknown_fields`, ZERO global `policy_generation`, ZERO hidden seats, ZERO internal guest gateway seat IDs).
+- Exact `SPEC-025` `attachment-provider/v1` parity (`curator-pulse attach-provider`): all 8 `AttachmentRequest` fields, strictly closed 7-field `AttachmentResponse` with **`env: {}`** (never emitting forbidden `CURATOR_*` env keys under S4!), stdout `<= 65536` bytes, non-empty diagnostic `code`/`message`, mandatory `error` on `status == "unavailable"`, valid-reply exit `0`, and unbound health check (`op == "check"`, placeholder `seat == "check"`).
+- Fixed canonical guide rendering (`curator-pulse guide`) backed directly by `pulse_core::render::render_guide_block` (`<= 1024` bytes, `<= 6` peers, `0` subprocesses, `0` network calls), identical across CLI and Host consumers.
+- Standalone CLI (`whoami`, `peers`, `route <target>`, `guide`) calling `pulse_core::routing::check_local_route`, `pulse_core::render::validate_label`, and `pulse_core::render::render_guide_block` on every read.
+
+### Non-Goals & Out-of-Scope Boundaries
+- **External Supervised Session Host (Out of Scope):** Consumes `directory-view/v1` or `guide` locally and enforces delivery independently (`SPEC-004`).
+- **External Environment Manager (Out of Scope):** Registers `/attachments/directory` per `SPEC-025` and enforces the S4 env denylist.
+
+## 2. Terminology & Numbered Rule Inventory
+
+| Rule ID | State | Normative Requirement |
+| --- | --- | --- |
+| `CP-VIEW-001` | `decided` | **`directory-view/v1` Closed Noninterfering Schema:** Every per-seat projection MUST serialize and validate with `deny_unknown_fields` as `schema = "directory-view/v1"` containing strictly `schema`, `caller` (`seat`, `class`, `trust_boundary`, `adversarial_isolation`), `supervisor` (`Option<String>`, ALWAYS `null` for guests), `gateway` (`Option<{alias, route_mode}>`, present ONLY for guests; `alias` is the public gateway alias, NEVER the internal gateway seat ID), `peers` (canonical ascending `seat` order, strictly `peer_mask` seats excluding self and supervisor, empty `[]` for guests; each peer has `seat`, sorted unique `domains`, sorted unique `tools`, `can_message`, `readiness`), `visible_peer_count` (`== peers.len()`), `guide_peers_truncated` (`== peers.len() > 6`), and `guide_block`. Global `policy_generation` MUST NOT appear in `directory-view/v1`. |
+| `CP-VIEW-002` | `decided` | **Strict `SPEC-025` `slot=directory` Attachment Provider (`env: {}`):** `curator-pulse attach-provider` MUST parse all 8 closed fields of `AttachmentRequest` (`protocol`, `op`, `slot`, `seat`, `profile`, `workspace`, `session_dir`, `params`) with `deny_unknown_fields`, require `protocol == "attachment-provider/v1"`, `slot == "directory"`, and `op in {"prepare", "check"}`, emit strictly closed 7-field `AttachmentResponse` (`protocol`, `provider: "curator-pulse"`, `status: "ok"|"degraded"|"unavailable"`, `env: {}` ALWAYS empty so S4 `CURATOR_*` denylist is never tripped, `warnings`, `error`, `ingress: false`) capped at `<= 65536` bytes on stdout with exit `0` for valid protocol replies, require non-empty `code` and `message` on every `AttachmentDiagnostic` and `error: Some(...)` whenever `status == "unavailable"`. For `op == "check"` with placeholder `seat == "check"`, return `status: "ok"` (binary/provider health only) without asserting seat authorization. |
+| `CP-VIEW-003` | `decided` | **Fixed Bounded Guide Rendering (`guide`):** `curator-pulse guide --view <PATH>` MUST load the view via descriptor-anchored custody (`SPEC-002`), validate every label via `pulse_core::render::validate_label`, re-render via `pulse_core::render::render_guide_block`, refuse tampered/mismatched `guide_block` (`view_invalid`), emit strictly `<= 1024` bytes and `<= 6` peers, and perform `0` subprocess spawns and `0` network calls. |
+| `CP-VIEW-004` | `decided` | **Standalone CLI (`whoami`, `peers`, `route <target>`):** `curator-pulse` MUST expose `whoami`, `peers`, `route <target>`, `guide`, `compile`, `revoke`, `attach-provider`, `simulate-route`, `--help`, and `--version`. `whoami`, `peers`, `route`, and `guide` MUST require an explicit `--view <PATH>` (or owner-store `--store <DIR>` under kernel UID lookup; zero ambient env seat spoofing!), validate `<target>` via `pulse_core::render::validate_label`, adjudicate `route <target>` strictly through `pulse_core::routing::check_local_route` (returning `access_denied` for hidden/nonexistent targets, `route_denied` for observe-only targets, and exact `RouteMode` on permit), and exit `0` on success, `1` on CLI/custody/route refusal (`ERR <code>` on stderr, empty stdout), or `2` on usage error. `--help` and `--version` exit `0` without filesystem access. |
+
+## 3. State Machine, Verdict Semantics & Data Model
+
+### `directory-view/v1` Example (Non-Guest Lead — 1 Peer + 1 Supervisor)
+```json
+{
+  "schema": "directory-view/v1",
+  "caller": {
+    "seat": "seat-alpha",
+    "class": "lead",
+    "trust_boundary": "os_uid_isolated",
+    "adversarial_isolation": true
+  },
+  "supervisor": "seat-root",
+  "gateway": null,
+  "peers": [
+    {
+      "seat": "seat-beta",
+      "domains": ["domain-core"],
+      "tools": ["tool-cli"],
+      "can_message": true,
+      "readiness": "unknown"
+    }
+  ],
+  "visible_peer_count": 1,
+  "guide_peers_truncated": false,
+  "guide_block": "## Fleet Surroundings\nMe          seat-alpha\nSupervisor  seat-root\nPeers       seat-beta\n"
+}
+```
+
+### `directory-view/v1` Example (OS-Isolated Guest — 0 Peers, Gateway Alias Only)
+```json
+{
+  "schema": "directory-view/v1",
+  "caller": {
+    "seat": "seat-guest",
+    "class": "guest",
+    "trust_boundary": "os_uid_guest",
+    "adversarial_isolation": true
+  },
+  "supervisor": null,
+  "gateway": {
+    "alias": "gw-public",
+    "route_mode": "gateway_only"
+  },
+  "peers": [],
+  "visible_peer_count": 0,
+  "guide_peers_truncated": false,
+  "guide_block": "## Fleet Surroundings\nMe          seat-guest\nGateway     gw-public\n"
+}
+```
+
+## 4. Closed Wire / CLI / Config Contract & Deterministic Refusal Codes
+
+- `attach-provider` closed diagnostic codes: `invalid_request`, `unsupported_slot`, `view_missing`, `view_revoked`, `custody_failed`.
+- CLI flags:
+  - `curator-pulse whoami (--view PATH | --store DIR) [--format json|text] [--with-readiness --host-sock PATH]`
+  - `curator-pulse peers (--view PATH | --store DIR) [--format json|text] [--with-readiness --host-sock PATH]`
+  - `curator-pulse route <TARGET> (--view PATH | --store DIR) [--format json|text]`
+  - `curator-pulse guide (--view PATH | --store DIR)`
+  - `curator-pulse compile --topology PATH --policy PATH --store DIR`
+  - `curator-pulse revoke --store DIR --seat SEAT`
+  - `curator-pulse attach-provider`
+  - `curator-pulse simulate-route --topology PATH --policy PATH --caller SEAT --target SEAT` (non-authorizing owner diagnostic, outputs `"authoritative": false`)
+  - `curator-pulse --help | --version`
+
+## 5. Honest Threat Model & Security Invariants
+
+- **SPEC-025 S4 Compliance:** Returning `env: {}` from `attach-provider` prevents S4 `env_key_refused` rejections while keeping attachment lifecycle cleanly decoupled from authorization.
+- **Tamper Detection on Read:** Re-running `pulse_core::render::render_guide_block` on every view load guarantees that even a corrupted or tampered on-disk `guide_block` is caught (`view_invalid`) before reaching an agent prompt.
+
+## 6. Conformance Matrix & Verification Gates
+
+| Rule ID | Conformance Suite | Test Symbol (`crates/pulse-cli`) |
+| --- | --- | --- |
+| `CP-VIEW-001` | `CONF-003` | `cp_view_001_directory_view_v1_closed_schema_and_guest_isolation` |
+| `CP-VIEW-002` | `CONF-003` | `cp_view_002_spec025_attach_provider_slot_directory_parity` |
+| `CP-VIEW-003` | `CONF-003` | `cp_view_003_guide_block_bounded_safe_and_zero_subprocesses` |
+| `CP-VIEW-004` | `CONF-003` | `cp_view_004_cli_whoami_peers_route_and_tampered_view_refusal` |
+
+---
+
+### SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets
+
+- **Key:** `SPEC-004` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `6` · **Revision:** `r1` (`rev_lnva4nnw3mdtjuju3uxuberbky`)
+- **Grounded On:** `FSPEC-003`, `SPEC-002`, `SPEC-003`
+- **Supports:** `CONF-004`
+
+## 1. Abstract, Scope & Non-Goals
+
+This specification (`SPEC-004`) defines the independent Host delivery-authorization seam (`delivery-auth/v1`), the acknowledgement-only cross-contour messaging contract (`delivery-ack/v1`), optional bounded advisory readiness collection (`readiness-probe/v1`, single monotonic `25 ms` total deadline, fallback `unknown`), and mandatory release performance budgets.
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
+
+### Scope
+- Kernel-authenticated delivery authorization seam (`authorize_delivery_for_peer` taking a sealed `VerifiedPeerUid` from `LOCAL_PEERCRED`/`SO_PEERCRED` + current owner store/policy + `revocations.json` + exact target), returning closed tagged `delivery-auth/v1` JSON (never reading argv `--caller-uid`, never trusting cached guide text).
+- Closed acknowledgement-only cross-contour receipt schema (`delivery-ack/v1`, `<= 4096` bytes, mandatory opaque `correlation_id` on `accepted`, enumerated closed `refusal_code` on `refused`, zero target snapshot fields, zero privileged fallback).
+- Opt-in advisory readiness (`readiness-probe/v1`) enforcing a single monotonic `25 ms` wall-clock deadline started BEFORE socket custody/connect/write/read, discarding late replies and returning `unknown`.
+- Empirical release performance and RSS budgets verified on `<build-host>`, measuring added Host guide latency separately from standalone core projection and CLI cold start.
+
+### Non-Goals & Out-of-Scope Boundaries
+- **External Supervised Session Host (Out of Scope):** Owns notice queuing, `--ask` IPC transport, correlation-ID tracking, and authorized reply routing. Pulse NEVER acquires session-control privileges.
+
+## 2. Terminology & Numbered Rule Inventory
+
+| Rule ID | State | Normative Requirement |
+| --- | --- | --- |
+| `CP-DELIV-001` | `decided` | **Independent Kernel-Authenticated Delivery Authorization (`delivery-auth/v1`):** Host delivery authorization MUST accept ONLY a kernel-authenticated `VerifiedPeerUid` (never argv `--caller-uid`, env vars, or cached guide text), load current owner policy and authoritative `revocations.json`, reject revoked/unknown/ambiguous callers and `same_uid_lead` restricted contour attempts fail-closed, invoke `pulse_core::routing::check_route`, and emit closed tagged `delivery-auth/v1` JSON (`schema`, `permitted`, `mode`, `refusal_code`, `bound_generation`). Denied decisions MUST carry closed enumerated `refusal_code` in `{"caller_unknown", "caller_ambiguous", "revoked", "access_denied", "route_denied", "isolation_required"}`. |
+| `CP-DELIV-002` | `decided` | **Acknowledgement-Only Cross-Contour Contract (`delivery-ack/v1`):** Every cross-contour ask receipt MUST obey closed `delivery-ack/v1` (`deny_unknown_fields`, `<= 4096` bytes): `status == "accepted"` MUST carry `correlation_id` matching `^[a-z0-9_-]{8,64}$` and `refusal_code: null`; `status == "refused"` MUST carry `correlation_id: null` and a closed enumerated `refusal_code`; target status snapshots, session records, WakeHooks, goals, and pending deliveries MUST be rejected; refused `--ask` requests MUST NEVER fall back to privileged enqueue. Replies MUST be independently authorized. |
+| `CP-DELIV-003` | `decided` | **Single-Deadline 25 ms Advisory Readiness (`readiness-probe/v1`):** Opt-in readiness (`--with-readiness --host-sock <PATH>`) MUST NEVER run during `curator-pulse guide` (`0` subprocesses, `0` network calls). It MUST capture `deadline = Instant::now() + 25ms` BEFORE all probe work (socket custody, connect, write, read), apply remaining time (`deadline - now`) to every socket/poll step, authenticate the local Unix socket endpoint (never TCP/network or subprocesses), send closed `{"protocol":"readiness-probe/v1","targets":[...]}` capped at `<= 4096` bytes, bound response frames at `<= 4096` bytes, discard any response arriving past `deadline`, and return `readiness: "unknown"` on timeout, missing socket, custody failure, or malformed reply without ever modifying `peers` or route authorization. |
+| `CP-DELIV-004` | `decided` | **Release Performance & Resource Budgets:** Release builds MUST empirically meet ALL budgets on target arm64 hardware: (a) incremental Host guide load+verify+render latency `p95 <= 5 ms`, (b) cold standalone CLI (`whoami`/`peers`/`route`) `p95 <= 50 ms`, (c) 64-seat full projection generation (`pulse_core` + JSON view serialization, excl. disk I/O) `p95 <= 10 ms`, (d) rendered guide block `<= 1024` bytes and `<= 6` peers, (e) CLI peak RSS `<= 16 MiB`, (f) guide subprocesses = `0` and network calls = `0`, (g) optional readiness total deadline `<= 25 ms`. |
+
+## 3. State Machine, Verdict Semantics & Data Model
+
+### `delivery-auth/v1` (Tagged Protocol Decision)
+```json
+{
+  "schema": "delivery-auth/v1",
+  "permitted": true,
+  "mode": "ask_supervisor",
+  "refusal_code": null,
+  "bound_generation": 1
+}
+```
+
+### `delivery-ack/v1` (Ack-Only Cross-Contour Receipt)
+```json
+{
+  "schema": "delivery-ack/v1",
+  "status": "accepted",
+  "correlation_id": "ask-9f8e7d6c5b4a3210",
+  "refusal_code": null
+}
+```
+
+### `readiness-probe/v1` (Local UDS Advisory Protocol)
+- Request (single newline-terminated JSON line, `<= 4096` bytes): `{"protocol":"readiness-probe/v1","targets":["seat-beta"]}\n`
+- Response (single newline-terminated JSON line, `<= 4096` bytes): `{"protocol":"readiness-probe/v1","statuses":{"seat-beta":"ready"}}\n` (unknown/missing keys default to `"unknown"`, extra unlisted keys ignored — never adding seats!).
+
+## 4. Closed Wire / CLI / Config Contract & Deterministic Refusal Codes
+
+- Closed `delivery-auth/v1` / `delivery-ack/v1` refusal codes:
+  - `caller_unknown`, `caller_ambiguous`, `revoked`, `access_denied`, `route_denied`, `isolation_required`, `policy_unavailable`, `delivery_rejected`.
+- Non-authorizing owner diagnostic CLI (`curator-pulse simulate-route --topology PATH --policy PATH --caller SEAT --target SEAT`) emits `"authoritative": false` and MUST NEVER be invoked by Host for enforcement.
+
+## 5. Honest Threat Model & Security Invariants
+
+- **Zero Snapshot Leakage:** Rejecting any unknown field in `delivery-ack/v1` guarantees target state snapshots cannot leak across contours.
+- **Zero Readiness Amplification:** Ignoring any seat key in `readiness-probe/v1` responses not already present in the caller's authorized `peers` list guarantees a compromised readiness responder CANNOT inject unauthorized seats into `peers`.
+- **Monotonic Deadline Enforcement:** Starting the `25 ms` timer prior to socket custody and discarding post-deadline responses bounds CLI latency even under OS scheduling jitter or stalled peer sockets.
+
+## 6. Conformance Matrix & Verification Gates
+
+| Rule ID | Conformance Suite | Test Symbol (`crates/pulse-cli`) |
+| --- | --- | --- |
+| `CP-DELIV-001` | `CONF-004` | `cp_deliv_001_independent_delivery_auth_and_revocation` |
+| `CP-DELIV-002` | `CONF-004` | `cp_deliv_002_ack_only_schema_rejects_snapshot_fields` |
+| `CP-DELIV-003` | `CONF-004` | `cp_deliv_003_advisory_readiness_25ms_deadline_and_unknown_fallback` |
+| `CP-DELIV-004` | `CONF-004` | `cp_deliv_004_release_latency_rss_and_zero_subprocess_budgets` |
+
+---
+
+## 9. Executable Conformance Suites
+
+### CONF-001: 64x64 Authorization Matrix, Re-Indexed Noninterference, Policy & Revocation Conformance Suite
+
+- **Key:** `CONF-001` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r1` (`rev_6327qtpxdnvpk3ae2asrqcrv3i`)
+- **Grounded On:** `SPEC-001`
+
+## 1. Abstract, Scope & Non-Goals
+
+Executable conformance vector suite (`CONF-001`) verifying `SPEC-001` (`CP-POL-001`–`CP-POL-005`): `topology-export/v1` and `pulse-policy/v1` strict parsing, complete 64×64 authorization matrix verification, differential re-indexed hidden-graph noninterference checks across actual index reassignment and hidden policy-generation bumps, atomic immutable generation-directory publication, generation-rollback refusal, and immediate revocation ledger enforcement.
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
+
+### Metadata
+- **Vector Path (`vector_path`):** `crates/pulse-cli/tests/conf_policy_matrix.rs`
+- **Runner Tool (`runner_tool`):** `TOOL-002` (`rust-test test` / `rust-test prop`)
+- **Out of Scope:** Live multi-UID OS user administration and external environment manager binaries.
+
+## 2. Terminology & Numbered Rule Inventory
+
+| Vector ID | Governing Rule | State | Requirement |
+| --- | --- | --- | --- |
+| `CONF-001-01` | `CP-POL-001` | `decided` | Positive `topology-export/v1` (incl. normative `SPEC-001` example, `N=1`, multi-root, `N=64` chain) + negative unknown fields, `N=0`, `N=65`, duplicate IDs, invalid classes, `>256 KiB` cap. |
+| `CONF-001-02` | `CP-POL-002` | `decided` | Positive `pulse-policy/v1` TOML + negative unknown fields, malformed/oversized TOML, `>8` domains/tools, invalid labels, class/execution_class mismatch, group-writable/symlink files. |
+| `CONF-001-03` | `CP-POL-003` | `decided` | **Complete 64×64 Authorization Matrix:** Exhaustively verify all `64 × 64 = 4,096` `(caller, target)` pairs across multi-contour, guest, gateway, and hierarchy topologies confirming default deny, `message => observe`, guest supervision prohibition, exact grant matching, and zero contour/sibling leakage. |
+| `CONF-001-04` | `CP-POL-004` | `decided` | Differential re-indexed noninterference: inserting/deleting hidden seats before/between/after authorized seats, bumping `policy_generation`, and rebinding a guest's gateway under the same alias MUST yield byte-identical `<seat>.json` for unaffected callers; failed compiles leave `current.json` untouched; rollback (`gen <= prior`) refuses `generation_rollback`. |
+| `CONF-001-05` | `CP-POL-005` | `decided` | `revoke` immediately updates `revocations.json` + writes `directory-revoked/v1` tombstone even when a replacement policy is invalid; deleted seats vanish from new generations. |
+
+## 3. Verdict Semantics & Matrix Oracle
+All tests run in isolated `0o700` temporary directories using strictly neutral synthetic seat IDs (`seat-00`..`seat-63`, `contour-0`..`contour-7`).
+
+## 4. Execution Contract
+```text
+rust-test --project . --remote <build-host> test
+rust-test --project . --remote <build-host> prop
+```
+
+## 5. Security & Hygiene Invariants
+Zero real fleet names, zero hardcoded personal paths, and zero residual uncommitted temp directories.
+
+## 6. Conformance Matrix
+Covers 100% of `CP-POL-001`–`CP-POL-005` with positive, negative, boundary, and property-based checks.
+
+---
+
+### CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite
+
+- **Key:** `CONF-002` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r1` (`rev_i4vo3f2tsbymyft372uupemode`)
+- **Grounded On:** `SPEC-002`
+
+## 1. Abstract, Scope & Non-Goals
+
+Executable conformance vector suite (`CONF-002`) verifying `SPEC-002` (`CP-AUTH-001`–`CP-AUTH-004`): zero-weight ambient claims (env/CWD/args/attachment), real kernel `LOCAL_PEERCRED`/`SO_PEERCRED` UDS peer authentication, continuous descriptor-anchored (`dirfd`/`openat`/`O_NOFOLLOW`) custody, execution-class isolation disclosure, symlink/path-traversal refusal, and immediate revocation enforcement.
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
+
+### Metadata
+- **Vector Path (`vector_path`):** `crates/pulse-cli/tests/conf_principal_custody.rs`
+- **Runner Tool (`runner_tool`):** `TOOL-002`
+- **Out of Scope:** Root-privileged multi-UID OS user creation (actual multi-UID deployment acceptance remains an operator release gate).
+
+## 2. Terminology & Numbered Rule Inventory
+
+| Vector ID | Governing Rule | State | Requirement |
+| --- | --- | --- | --- |
+| `CONF-002-01` | `CP-AUTH-001` | `decided` | Setting `CURATOR_PULSE_AGENT`, `A2A_AGENT`, changing CWD, or spoofing seat names in attachment JSON MUST NOT change resolved seat; no authoritative `--caller-uid` override exists on agent/delivery commands. |
+| `CONF-002-02` | `CP-AUTH-002` | `decided` | Real Unix domain socketpair `LOCAL_PEERCRED`/`SO_PEERCRED` extracts exact kernel `geteuid()`; `openat` + `O_NOFOLLOW` + `fstat` refuses intermediate symlinks, final symlinks, group/world-writable files/dirs, and `>256 KiB` payloads. |
+| `CONF-002-03` | `CP-AUTH-003` | `decided` | `same_uid_lead` discloses `adversarial_isolation: false` and refuses restricted cross-contour delivery (`isolation_required`); duplicate UID for `isolated_worker`/`guest` refuses `caller_ambiguous`; unmapped UID refuses `caller_unknown`. |
+| `CONF-002-04` | `CP-AUTH-004` | `decided` | `../`, `/`, `\`, NUL, and symlink targets refuse before open; per-principal view dir contains zero sibling filenames or global manifests; `directory-revoked/v1` tombstones and `revocations.json` entries refuse `revoked`. |
+
+## 3. Verdict Semantics
+Every negative CLI security vector asserts exact exit code (`1` or `2`), exact stderr `ERR <code>`, and empty stdout (`0` bytes).
+
+## 4. Execution Contract
+```text
+rust-test --project . --remote <build-host> test
+```
+
+## 5. Security & Hygiene Invariants
+Exercises real kernel Unix sockets and real filesystem symlinks/permissions inside isolated `0o700` scratch directories.
+
+## 6. Conformance Matrix
+Covers 100% of `CP-AUTH-001`–`CP-AUTH-004`.
+
+---
+
+### CONF-003: directory-view/v1, SPEC-025 (env:{}) Parity, Prompt-Injection & CLI Conformance Suite
+
+- **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `6` · **Revision:** `r1` (`rev_oep5dmkpcha3ua6f6luw64hoou`)
+- **Grounded On:** `SPEC-003`
+
+## 1. Abstract, Scope & Non-Goals
+
+Executable conformance vector suite (`CONF-003`) verifying `SPEC-003` (`CP-VIEW-001`–`CP-VIEW-004`): noninterfering `directory-view/v1` closed JSON schema, exact `SPEC-025` `attachment-provider/v1` (`slot=directory`, `env: {}`) interoperability, prompt-injection-safe bounded guide rendering (`<= 1024` bytes, `<= 6` peers, `0` subprocesses), and standalone `curator-pulse` CLI subcommands.
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
+
+### Metadata
+- **Vector Path (`vector_path`):** `crates/pulse-cli/tests/conf_directory_cli.rs`
+- **Runner Tool (`runner_tool`):** `TOOL-002`
+- **Out of Scope:** External session host rendering internals.
+
+## 2. Terminology & Numbered Rule Inventory
+
+| Vector ID | Governing Rule | State | Requirement |
+| --- | --- | --- | --- |
+| `CONF-003-01` | `CP-VIEW-001` | `decided` | Unknown fields or `policy_generation` in `directory-view/v1` refuse `view_invalid`; guest views assert `supervisor == null`, `peers == []`, `visible_peer_count == 0`, and `gateway.route_mode == "gateway_only"`. |
+| `CONF-003-02` | `CP-VIEW-002` | `decided` | `attach-provider` parses all 8 `AttachmentRequest` fields, emits strictly closed 7-field `AttachmentResponse` (`provider: "curator-pulse"`, `env: {}`, `ingress: false`, `<= 65536` bytes stdout, exit `0`), handles `op == "check"` with `seat == "check"`, requires non-empty diagnostic `code`/`message` and `error: Some(...)` on `unavailable`, and verifies S4 zero-`CURATOR_*`-env compliance. |
+| `CONF-003-03` | `CP-VIEW-003` | `decided` | Prompt-injection corpus (ANSI `\x1b[31m`, OSC `\x1b]`, CR `\r`, LF `\n`, NUL `\0`, `..`, quotes, backticks, `## System` injection) refused across all label slots; `guide` output strictly `<= 1024` bytes (max 590 B) and `<= 6` peers even for 64-seat visible graphs, with tampered on-disk `guide_block` rejected (`view_invalid`). |
+| `CONF-003-04` | `CP-VIEW-004` | `decided` | Real binary E2E for `whoami`, `peers`, `route <target>` (via `check_local_route` including guest gateway alias), `guide`, `simulate-route` (`authoritative: false`), `--help`, `--version`, hidden-target `access_denied`, and observe-only `route_denied`. |
+
+## 3. Verdict Semantics
+Validates both library functions and compiled `curator-pulse` binary subprocess invocations.
+
+## 4. Execution Contract
+```text
+rust-test --project . --remote <build-host> test
+```
+
+## 5. Security & Hygiene Invariants
+Verifies zero forbidden `CURATOR_*` env emissions and tampered `guide_block` re-verification refusal.
+
+## 6. Conformance Matrix
+Covers 100% of `CP-VIEW-001`–`CP-VIEW-004`.
+
+---
+
+### CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite
+
+- **Key:** `CONF-004` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `7` · **Revision:** `r1` (`rev_zu5uys65ylxb562eoncdcnvk5y`)
+- **Grounded On:** `SPEC-004`
+
+## 1. Abstract, Scope & Non-Goals
+
+Executable conformance vector suite (`CONF-004`) verifying `SPEC-004` (`CP-DELIV-001`–`CP-DELIV-004`): kernel-authenticated Host delivery authorization (`delivery-auth/v1`), acknowledgement-only cross-contour receipts (`delivery-ack/v1`), single-deadline `25 ms` advisory readiness (`readiness-probe/v1`) with `unknown` fallback and zero seat injection, and empirical release performance/RSS budgets.
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
+
+### Metadata
+- **Vector Path (`vector_path`):** `crates/pulse-cli/tests/conf_delivery_readiness.rs`
+- **Runner Tool (`runner_tool`):** `TOOL-002`
+- **Out of Scope:** Live production Host daemon socket mutation.
+
+## 2. Terminology & Numbered Rule Inventory
+
+| Vector ID | Governing Rule | State | Requirement |
+| --- | --- | --- | --- |
+| `CONF-004-01` | `CP-DELIV-001` | `decided` | Kernel-authenticated `authorize_delivery_for_peer` evaluates live owner policy + `revocations.json`, permits granted supervisor/peer/gateway routes, and refuses revoked/hidden/ungranted/`same_uid_lead` restricted requests with closed `refusal_code`. |
+| `CONF-004-02` | `CP-DELIV-002` | `decided` | `delivery-ack/v1` accepts valid `accepted` (with `correlation_id`, `refusal_code: null`) and `refused` (with `correlation_id: null`, closed `refusal_code`), rejects `accepted` without `correlation_id`, rejects arbitrary `refusal_code`, rejects any snapshot/records/hooks/goals field, and rejects `>4096` byte payloads. |
+| `CONF-004-03` | `CP-DELIV-003` | `decided` | Stalled local Unix listener (sleeping 200 ms), missing socket, oversized frame (`>4096` B), malformed JSON, and extra unlisted seat keys all honor the single monotonic `25 ms` deadline, return `readiness: "unknown"` (or ignore unlisted keys), and never alter `peers` or routes. |
+| `CONF-004-04` | `CP-DELIV-004` | `decided` | Empirical budgets verified on release build: incremental Host guide load+verify+render `p95 <= 5 ms`, cold CLI `p95 <= 50 ms`, 64-seat projection generation `p95 <= 10 ms`, guide `<= 1024 B` & `<= 6` peers, peak RSS `<= 16 MiB`, `0` guide subprocesses/network calls. |
+
+## 3. Verdict Semantics
+Combines deterministic integration tests (`conf_delivery_readiness.rs`) with a dedicated release benchmark (`benches/pulse_perf.rs`) executed on `<build-host>`.
+
+## 4. Execution Contract
+```text
+rust-test --project . --remote <build-host> test
+```
+
+## 5. Security & Hygiene Invariants
+Tests stalled and adversarial readiness sockets using local ephemeral `0o700` Unix sockets only.
+
+## 6. Conformance Matrix
+Covers 100% of `CP-DELIV-001`–`CP-DELIV-004`.
+
+---
+
