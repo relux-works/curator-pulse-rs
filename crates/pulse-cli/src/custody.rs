@@ -520,10 +520,14 @@ impl DirHandle {
         Ok((st.st_mode & libc::S_IFMT) == libc::S_IFDIR)
     }
 
-    pub fn rename_entry(&self, from: &str, to: &str) -> Result<(), AppError> {
+    pub fn rename_entry_no_sync(&self, from: &str, to: &str) -> Result<(), AppError> {
         let c_from = validate_single_component(from)?;
         let c_to = validate_single_component(to)?;
-        renameat_checked(self.fd.as_raw_fd(), &c_from, &c_to)?;
+        renameat_checked(self.fd.as_raw_fd(), &c_from, &c_to)
+    }
+
+    pub fn rename_entry(&self, from: &str, to: &str) -> Result<(), AppError> {
+        self.rename_entry_no_sync(from, to)?;
         fsync_fd(self.fd.as_raw_fd())
     }
 

@@ -21,7 +21,6 @@ pub const SLOT_DIRECTORY: &str = "directory";
 pub const ROUTE_MODE_GATEWAY_ONLY: &str = "gateway_only";
 
 pub const MAX_POLICY_FILE_BYTES: usize = 262_144;
-pub const MAX_GENERATION_META_BYTES: usize = 512 * 1024;
 pub const MAX_ATTACH_STDIN_BYTES: usize = 65_536;
 pub const MAX_ATTACH_STDOUT_BYTES: usize = 65_536;
 pub const MAX_DELIVERY_ACK_BYTES: usize = 4_096;
@@ -266,6 +265,8 @@ pub struct MetaSeatRecord {
 }
 
 /// Owner-only global generation metadata (`0o600`), never exposed to agent views.
+/// Stores pre-withholding policy grant bitmasks per seat index so worst-case
+/// 64-seat x 4,032-grant generations fit comfortably within `MAX_POLICY_FILE_BYTES` (256 KiB).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GenerationMeta {
@@ -273,7 +274,8 @@ pub struct GenerationMeta {
     pub policy_generation: u64,
     pub topology_generation: u64,
     pub seats: Vec<MetaSeatRecord>,
-    pub grants: Vec<GrantEntry>,
+    pub raw_observe_masks: Vec<u64>,
+    pub raw_message_masks: Vec<u64>,
     pub principals: Vec<PrincipalBinding>,
 }
 

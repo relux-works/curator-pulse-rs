@@ -785,23 +785,33 @@ fn appsec_pentest_remediation_regressions() -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
-/// Optional real-OS distinct-UID UDS deployment acceptance harness.
+/// Operator-gated real-OS distinct-UID UDS deployment acceptance harness.
 ///
-/// Unprivileged single-UID developer/CI hosts cannot forge a distinct kernel
-/// `LOCAL_PEERCRED`/`SO_PEERCRED` UID without root/setuid elevation. When an
-/// operator/deployment host supplies `PULSE_MULTI_UID_PEER_CMD` (an executable
-/// running under a distinct OS UID `PULSE_MULTI_UID_PEER_UID` that connects to
-/// argv[1] and exits), this test verifies real cross-UID kernel peercred
-/// extraction, isolated view custody, and independent delivery authorization.
+/// Unprivileged single-UID hosts cannot forge a distinct kernel
+/// `LOCAL_PEERCRED`/`SO_PEERCRED` UID without OS privilege separation. This
+/// test is explicitly `#[ignore]` so default single-UID `cargo test` runs
+/// report it honestly as `ignored` rather than a false-positive `PASS`.
+///
+/// To execute as an operator release gate (`AXIOM-001` / `CONF-002`):
+///   PULSE_ACCEPTANCE_PEER_UID=<distinct_uid> \
+///   PULSE_ACCEPTANCE_HELPER_CMD=<path_to_distinct_uid_helper> \
+///   cargo test --test conf_principal_custody distinct_uid_os_deployment_acceptance -- --ignored
+///
+/// The helper runs under `PULSE_ACCEPTANCE_PEER_UID` (sharing a readable group
+/// for the exported `0o750`/`0o640` principal view) and receives 4 arguments:
+///   `argv[1]`: local Unix socket path (`0o755` dir, `0o666` socket) to connect to
+///   `argv[2]`: path to `curator-pulse` binary
+///   `argv[3]`: path to exported per-principal `view.json` (`0o640` inside `0o750` dir)
+///   `argv[4]`: path to owner-only `<store>/current.json` (`0o600` inside `0o700` store)
+/// The helper MUST connect to `argv[1]`, run `argv[2] whoami --view argv[3]`
+/// expecting exit 0, attempt to read `argv[4]` expecting `EACCES`, and exit 0.
 #[test]
+#[ignore = "requires two distinct OS UIDs (operator release gate per AXIOM-001/CONF-002)"]
 fn distinct_uid_os_deployment_acceptance() -> Result<(), Box<dyn std::error::Error>> {
-    let (Some(helper_cmd), Some(peer_uid_str)) = (
-        std::env::var_os("PULSE_MULTI_UID_PEER_CMD"),
-        std::env::var_os("PULSE_MULTI_UID_PEER_UID"),
-    ) else {
-        // Honest unprivileged boundary: single-UID kernel cannot forge another UID.
-        return Ok(());
-    };
+    let helper_cmd = std::env::var_os("PULSE_ACCEPTANCE_HELPER_CMD")
+        .ok_or("PULSE_ACCEPTANCE_HELPER_CMD must be set to run distinct-UID acceptance")?;
+    let peer_uid_str = std::env::var_os("PULSE_ACCEPTANCE_PEER_UID")
+        .ok_or("PULSE_ACCEPTANCE_PEER_UID must be set to run distinct-UID acceptance")?;
 
     let expected_peer_uid: u32 = peer_uid_str.to_string_lossy().parse()?;
     let my_uid = VerifiedPeerUid::from_current_process()?.as_raw();
@@ -810,10 +820,20 @@ fn distinct_uid_os_deployment_acceptance() -> Result<(), Box<dyn std::error::Err
         "deployment acceptance requires a distinct OS UID"
     );
 
+    // Deployment-compatible directory layout:
+    // - scratch root: 0o755 (traversable by distinct UID, non-group/world writable)
+    // - store/:       0o700 (strictly owner-only; distinct UID receives EACCES)
+    // - sock/:        0o755 with 0o666 socket (connectable by distinct UID)
+    // - export/seat-alpha/: 0o750 with 0o640 view.json (Mode B per-principal view)
     let scratch = ScratchDir::new("muid")?;
-    let sock_path = scratch.path().join("muid.s");
+    fs::set_permissions(scratch.path(), fs::Permissions::from_mode(0o755))?;
+
+    let sock_dir = scratch.path().join("sock");
+    fs::create_dir_all(&sock_dir)?;
+    fs::set_permissions(&sock_dir, fs::Permissions::from_mode(0o755))?;
+    let sock_path = sock_dir.join("peer.s");
     let listener = UnixListener::bind(&sock_path)?;
-    fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o660))?;
+    fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o666))?;
 
     let (topo, mut policy) = build_fixture(expected_peer_uid, ExecutionClass::IsolatedWorker);
     let synth_base = my_uid.max(expected_peer_uid).wrapping_add(1_000);
@@ -824,29 +844,59 @@ fn distinct_uid_os_deployment_acceptance() -> Result<(), Box<dyn std::error::Err
             _ => binding.uid = synth_base.wrapping_add(u32::try_from(idx)?),
         }
     }
-    let topo_path = scratch.path().join("topo.json");
-    let pol_path = scratch.path().join("pol.toml");
+    let owner_inputs = scratch.path().join("owner");
+    fs::create_dir_all(&owner_inputs)?;
+    fs::set_permissions(&owner_inputs, fs::Permissions::from_mode(0o700))?;
+    let topo_path = owner_inputs.join("topo.json");
+    let pol_path = owner_inputs.join("pol.toml");
     let store_path = scratch.path().join("store");
     write_mode(&topo_path, &serde_json::to_vec(&topo)?, 0o600)?;
     write_mode(&pol_path, toml::to_string(&policy)?.as_bytes(), 0o600)?;
     compile_store(&topo_path, &pol_path, &store_path)?;
 
-    let mut child = Command::new(helper_cmd).arg(&sock_path).spawn()?;
+    let export_root = scratch.path().join("export");
+    let seat_export_dir = export_root.join("seat-alpha");
+    fs::create_dir_all(&seat_export_dir)?;
+    fs::set_permissions(&export_root, fs::Permissions::from_mode(0o755))?;
+    fs::set_permissions(&seat_export_dir, fs::Permissions::from_mode(0o750))?;
+    let exported_view = seat_export_dir.join("view.json");
+    write_mode(
+        &exported_view,
+        &fs::read(store_path.join("principals/seat-alpha/view.json"))?,
+        0o640,
+    )?;
+
+    let mut child = Command::new(helper_cmd)
+        .arg(&sock_path)
+        .arg(bin_path())
+        .arg(&exported_view)
+        .arg(store_path.join("current.json"))
+        .spawn()?;
     let (stream, _) = listener.accept()?;
     let peer = VerifiedPeerUid::from_unix_stream(&stream)?;
     assert_eq!(peer.as_raw(), expected_peer_uid);
-    let _ = child.wait()?;
+    let helper_status = child.wait()?;
+    assert!(
+        helper_status.success(),
+        "distinct-UID helper failed custody/whoami/EACCES check: {helper_status}"
+    );
 
     let view = load_seat_from_store(&store_path, peer)?;
     assert_eq!(view.caller.seat, "seat-alpha");
     assert!(view.caller.adversarial_isolation);
     assert!(view.peers.iter().any(|p| p.seat == "seat-restricted"));
+    assert!(!view.peers.iter().any(|p| p.seat == "seat-hidden"));
 
     let ok = authorize_delivery_for_peer(&store_path, peer, "seat-restricted", "req-os-muid");
     assert!(ok.permitted);
     let denied = authorize_delivery_for_peer(&store_path, peer, "seat-hidden", "req-os-hid");
     assert!(!denied.permitted);
     assert_eq!(denied.refusal_code, Some(DeliveryRefusalCode::AccessDenied));
+
+    revoke_seat(&store_path, "seat-alpha")?;
+    let rev = authorize_delivery_for_peer(&store_path, peer, "seat-restricted", "req-os-rev");
+    assert!(!rev.permitted);
+    assert_eq!(rev.refusal_code, Some(DeliveryRefusalCode::Revoked));
 
     Ok(())
 }

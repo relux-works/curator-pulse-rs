@@ -16,12 +16,11 @@ use crate::peercred::VerifiedPeerUid;
 use crate::schema::{
     CallerSummary, DeliveryAuthDecision, DeliveryRefusalCode, DirectoryRevoked, DirectoryView,
     ExecutionClass, GatewayView, GenerationMeta, LocalRouteOutput, MAX_DOMAINS_PER_SEAT,
-    MAX_GENERATION_META_BYTES, MAX_POLICY_FILE_BYTES, MAX_TOOLS_PER_SEAT, MetaSeatRecord,
-    PeerEntry, PrincipalBinding, PulsePolicy, ROUTE_MODE_GATEWAY_ONLY, Readiness,
-    RevocationLedger, SCHEMA_DELIVERY_AUTH, SCHEMA_DIRECTORY_REVOKED, SCHEMA_DIRECTORY_VIEW,
-    SCHEMA_GENERATION_META, SCHEMA_PULSE_POLICY, SCHEMA_REVOCATIONS, SCHEMA_STORE_CURRENT,
-    SCHEMA_TOPOLOGY_EXPORT, SeatClass, SimulateRouteOutput, StoreCurrent, TopologyExport,
-    label_from_str,
+    MAX_POLICY_FILE_BYTES, MAX_TOOLS_PER_SEAT, MetaSeatRecord, PeerEntry, PrincipalBinding,
+    PulsePolicy, ROUTE_MODE_GATEWAY_ONLY, Readiness, RevocationLedger, SCHEMA_DELIVERY_AUTH,
+    SCHEMA_DIRECTORY_REVOKED, SCHEMA_DIRECTORY_VIEW, SCHEMA_GENERATION_META, SCHEMA_PULSE_POLICY,
+    SCHEMA_REVOCATIONS, SCHEMA_STORE_CURRENT, SCHEMA_TOPOLOGY_EXPORT, SeatClass,
+    SimulateRouteOutput, StoreCurrent, TopologyExport, label_from_str,
 };
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -68,7 +67,8 @@ pub struct CompiledPolicy {
     pub graph: PolicyGraph,
     pub seats: Vec<CompiledSeat>,
     pub seat_index: BTreeMap<String, u8>,
-    pub grants: Vec<crate::schema::GrantEntry>,
+    pub raw_observe_masks: Vec<u64>,
+    pub raw_message_masks: Vec<u64>,
     pub principals: Vec<PrincipalBinding>,
     pub revoked_seats: Vec<String>,
 }
@@ -286,6 +286,8 @@ pub fn build_compiled_policy(
         }
     }
 
+    let mut raw_observe_masks = vec![0u64; sorted_seats.len()];
+    let mut raw_message_masks = vec![0u64; sorted_seats.len()];
     let mut observe_grants = [0u64; MAX_SEATS];
     let mut message_grants = [0u64; MAX_SEATS];
     let mut seen_grants = BTreeSet::new();
@@ -300,6 +302,13 @@ pub fn build_compiled_policy(
         };
         if !seen_grants.insert((from_idx, to_idx)) {
             return Err(AppError::DuplicateGrant);
+        }
+
+        if grant.observe {
+            raw_observe_masks[usize::from(from_idx)] |= bit_of(to_idx);
+        }
+        if grant.message {
+            raw_message_masks[usize::from(from_idx)] |= bit_of(to_idx);
         }
 
         let caller_is_same_uid_lead = seat_principal
@@ -495,7 +504,8 @@ pub fn build_compiled_policy(
         graph,
         seats: compiled_seats,
         seat_index,
-        grants: policy.grants.clone(),
+        raw_observe_masks,
+        raw_message_masks,
         principals: policy.principals.clone(),
         revoked_seats: revoked_set.into_iter().collect(),
     })
@@ -556,10 +566,13 @@ fn load_generation_meta(
 ) -> Result<GenerationMeta, AppError> {
     let gens_dir = store_dir.open_subdir("generations", true)?;
     let active_dir = gens_dir.open_subdir(&current.generation_dir, true)?;
-    let bytes = active_dir.read_file_bounded("meta.json", MAX_GENERATION_META_BYTES, true)?;
+    let bytes = active_dir.read_file_bounded("meta.json", MAX_POLICY_FILE_BYTES, true)?;
     let meta: GenerationMeta =
         serde_json::from_slice(&bytes).map_err(|_| AppError::ViewInvalid)?;
-    if meta.schema != SCHEMA_GENERATION_META || meta.policy_generation != current.active_generation
+    if meta.schema != SCHEMA_GENERATION_META
+        || meta.policy_generation != current.active_generation
+        || meta.raw_observe_masks.len() != meta.seats.len()
+        || meta.raw_message_masks.len() != meta.seats.len()
     {
         return Err(AppError::ViewInvalid);
     }
@@ -587,29 +600,56 @@ fn load_generation_revocations_opt(
     Ok(Some(ledger))
 }
 
-fn parse_revocation_bytes(bytes: &[u8]) -> Result<RevocationLedger, AppError> {
-    let ledger: RevocationLedger =
-        serde_json::from_slice(bytes).map_err(|_| AppError::ViewInvalid)?;
-    if ledger.schema != SCHEMA_REVOCATIONS {
-        return Err(AppError::ViewInvalid);
+/// Load the consistent authoritative revocation ledger for a committed `current`
+/// generation. Requires live `revocations.json` to exist (failing closed if
+/// deleted), and seamlessly promotes `generations/<current>/revocations.json`
+/// when its `revocation_epoch` exceeds live `revocations.json` (eliminating
+/// mixed-generation snapshots across the post-`current.json`/pre-`revocations.json`
+/// crash window).
+fn load_effective_revocation_ledger(
+    store_dir: &DirHandle,
+    current: &StoreCurrent,
+) -> Result<RevocationLedger, AppError> {
+    let live = load_revocation_ledger_required(store_dir)?;
+    if let Some(gen_ledger) = load_generation_revocations_opt(store_dir, current)?
+        && gen_ledger.revocation_epoch > live.revocation_epoch
+    {
+        return Ok(gen_ledger);
     }
-    for seat in &ledger.revoked_seats {
-        let _ = label_from_str(seat)?;
-    }
-    Ok(ledger)
+    Ok(live)
 }
 
-fn cleanup_leftover_staging(store_dir: &DirHandle) -> Result<(), AppError> {
+fn parse_generation_dir_num(name: &str) -> Option<u64> {
+    let digits = name.strip_prefix("gen-")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok()
+}
+
+fn sweep_uncommitted_artifacts(
+    store_dir: &DirHandle,
+    committed_gen: Option<u64>,
+) -> Result<(), AppError> {
     for entry in store_dir.list_entry_names()? {
         if entry.starts_with(".current.json.tmp.") || entry.starts_with(".revocations.json.tmp.") {
             let _ = store_dir.unlink_file_if_exists(&entry);
         }
     }
+    if committed_gen.is_none() {
+        let _ = store_dir.unlink_file_if_exists("revocations.json");
+    }
     if store_dir.exists_entry("generations")?
         && let Ok(gens_dir) = store_dir.open_subdir("generations", true)
     {
         for entry in gens_dir.list_entry_names()? {
-            if entry.contains(".tmp.") {
+            let is_tmp = entry.contains(".tmp.");
+            let is_orphaned_future_gen = match (committed_gen, parse_generation_dir_num(&entry)) {
+                (None, Some(_)) => true,
+                (Some(active), Some(n)) => n > active,
+                _ => false,
+            };
+            if is_tmp || is_orphaned_future_gen {
                 if gens_dir.is_subdir_entry(&entry).unwrap_or(false) {
                     let _ = gens_dir.remove_dir_recursive(&entry);
                 } else {
@@ -617,50 +657,42 @@ fn cleanup_leftover_staging(store_dir: &DirHandle) -> Result<(), AppError> {
                 }
             }
         }
+        let _ = gens_dir.sync_dir();
     }
     Ok(())
 }
 
 fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
     let Some(current) = load_store_current(store_dir)? else {
-        cleanup_leftover_staging(store_dir)?;
+        sweep_uncommitted_artifacts(store_dir, None)?;
+        if store_dir.exists_entry("principals")?
+            && let Ok(principals_dir) = store_dir.open_subdir("principals", false)
+        {
+            for entry in principals_dir.list_entry_names()? {
+                if principals_dir.is_subdir_entry(&entry).unwrap_or(false)
+                    && let Ok(seat_dir) = principals_dir.open_subdir(&entry, false)
+                {
+                    for f in seat_dir.list_entry_names()? {
+                        if f.starts_with(".view.json.tmp.") {
+                            let _ = seat_dir.unlink_file_if_exists(&f);
+                        }
+                    }
+                    drop(seat_dir);
+                    let _ = principals_dir.rmdir_if_empty(&entry);
+                }
+            }
+        }
+        store_dir.sync_dir()?;
         return Ok(());
     };
 
+    // Unconditionally discard ALL uncommitted `.tmp.*` files (never promoting
+    // `.revocations.json.tmp.*`) and sweep any orphaned uncommitted `gen > active`.
+    sweep_uncommitted_artifacts(store_dir, Some(current.active_generation))?;
+
     let meta = load_generation_meta(store_dir, &current)?;
     let gen_ledger_opt = load_generation_revocations_opt(store_dir, &current)?;
-    let mut live_ledger_opt = load_revocation_ledger(store_dir)?;
-
-    // Promote any staged revocations tmp file left behind by an interrupted commit
-    // if it matches or advances the committed ledger epoch, then clean all tmp files.
-    let mut best_tmp: Option<(String, RevocationLedger)> = None;
-    for entry in store_dir.list_entry_names()? {
-        if entry.starts_with(".revocations.json.tmp.")
-            && let Ok(bytes) = store_dir.read_file_bounded(&entry, MAX_POLICY_FILE_BYTES, true)
-            && let Ok(parsed) = parse_revocation_bytes(&bytes)
-        {
-            let replace = best_tmp
-                .as_ref()
-                .is_none_or(|(_, cur)| parsed.revocation_epoch >= cur.revocation_epoch);
-            if replace {
-                best_tmp = Some((entry, parsed));
-            }
-        }
-    }
-
-    if let Some((tmp_name, tmp_ledger)) = best_tmp {
-        let should_promote = match &live_ledger_opt {
-            None => true,
-            Some(live) => tmp_ledger.revocation_epoch > live.revocation_epoch,
-        };
-        if should_promote {
-            store_dir.rename_entry(&tmp_name, "revocations.json")?;
-            live_ledger_opt = Some(tmp_ledger);
-        } else {
-            let _ = store_dir.unlink_file_if_exists(&tmp_name);
-        }
-    }
-    cleanup_leftover_staging(store_dir)?;
+    let live_ledger_opt = load_revocation_ledger(store_dir)?;
 
     let mut effective_ledger = match (live_ledger_opt, gen_ledger_opt) {
         (Some(live), Some(gen_l)) if gen_l.revocation_epoch > live.revocation_epoch => {
@@ -744,7 +776,7 @@ fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
 }
 
 /// Idempotently reconcile `<store>/principals/*/view.json`, `<store>/revocations.json`,
-/// and leftover `.tmp.*` staging artifacts against the committed `<store>/current.json`
+/// and uncommitted staging artifacts against the committed `<store>/current.json`
 /// under `.store.lock` after an interrupted publication.
 pub fn reconcile_store(store_path: &Path) -> Result<(), AppError> {
     let store_dir = DirHandle::open_existing(store_path, true)?;
@@ -778,7 +810,7 @@ pub fn compile_store(
                 prior_seats.insert(s.id);
             }
         }
-        Some(load_revocation_ledger_required(&store_dir)?)
+        Some(load_effective_revocation_ledger(&store_dir, prior)?)
     } else {
         load_revocation_ledger(&store_dir)?
     };
@@ -817,11 +849,12 @@ pub fn compile_store(
                 contours: s.contours.clone(),
             })
             .collect(),
-        grants: compiled.grants.clone(),
+        raw_observe_masks: compiled.raw_observe_masks.clone(),
+        raw_message_masks: compiled.raw_message_masks.clone(),
         principals: compiled.principals.clone(),
     };
     let meta_bytes = serde_json::to_vec(&meta).map_err(|_| AppError::AtomicPublishFailed)?;
-    if meta_bytes.len() > MAX_GENERATION_META_BYTES {
+    if meta_bytes.len() > MAX_POLICY_FILE_BYTES {
         return Err(AppError::InputTooLarge);
     }
 
@@ -912,11 +945,42 @@ pub fn compile_store(
         return Err(err);
     }
 
-    // Phase 2: single authoritative commit point (`current.json`), followed by
-    // atomic activation of staged revocations + per-principal views and stale cleanup.
-    if let Err(err) = store_dir.rename_entry(&tmp_cur_name, "current.json") {
+    // On initial store bootstrap (no `current.json` and no `revocations.json` yet),
+    // install `revocations.json` prior to switching `current.json` so readers never
+    // observe an active `current.json` without `revocations.json`. On subsequent
+    // generations, `revocations.json` already exists and stays untouched until
+    // `current.json` commits atomically.
+    let pre_installed_rev = if prior_current.is_none() && !store_dir.exists_entry("revocations.json")? {
+        if let Err(err) = store_dir.rename_entry(&tmp_rev_name, "revocations.json") {
+            let _ = store_dir.unlink_file_if_exists(&tmp_cur_name);
+            let _ = store_dir.unlink_file_if_exists(&tmp_rev_name);
+            for (seat_id, tmp_view, created_dir) in &staged_views {
+                if let Ok(seat_dir) = principals_dir.open_subdir(seat_id, false) {
+                    let _ = seat_dir.unlink_file_if_exists(tmp_view);
+                }
+                if *created_dir {
+                    let _ = principals_dir.rmdir_if_empty(seat_id);
+                }
+            }
+            let _ = gens_dir.remove_dir_recursive(&final_gen_name);
+            return Err(err);
+        }
+        true
+    } else {
+        false
+    };
+
+    // Phase 2: SINGLE AUTHORITATIVE COMMIT POINT (`rename_entry_no_sync` of `current.json`).
+    // Roll back ONLY if `renameat` itself fails; once `renameat` succeeds, the new
+    // generation is live-referenced by `current.json` and MUST NEVER be deleted even
+    // if a subsequent durability `fsync` or activation step fails.
+    if let Err(err) = store_dir.rename_entry_no_sync(&tmp_cur_name, "current.json") {
         let _ = store_dir.unlink_file_if_exists(&tmp_cur_name);
-        let _ = store_dir.unlink_file_if_exists(&tmp_rev_name);
+        if pre_installed_rev {
+            let _ = store_dir.unlink_file_if_exists("revocations.json");
+        } else {
+            let _ = store_dir.unlink_file_if_exists(&tmp_rev_name);
+        }
         for (seat_id, tmp_view, created_dir) in &staged_views {
             if let Ok(seat_dir) = principals_dir.open_subdir(seat_id, false) {
                 let _ = seat_dir.unlink_file_if_exists(tmp_view);
@@ -929,7 +993,12 @@ pub fn compile_store(
         return Err(err);
     }
 
-    store_dir.rename_entry(&tmp_rev_name, "revocations.json")?;
+    // Post-commit durability sync and activation (recoverable via `reconcile_store`).
+    store_dir.sync_dir()?;
+
+    if !pre_installed_rev {
+        store_dir.rename_entry(&tmp_rev_name, "revocations.json")?;
+    }
 
     let mut new_seats = BTreeSet::new();
     for (seat_id, tmp_view, _) in &staged_views {
@@ -984,7 +1053,7 @@ pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, Ap
         return Err(AppError::UnknownSeatRef);
     }
 
-    let prior = load_revocation_ledger_required(&store_dir)?;
+    let prior = load_effective_revocation_ledger(&store_dir, &current)?;
     let mut revoked_set = BTreeSet::new();
     for s in prior.revoked_seats {
         revoked_set.insert(s);
@@ -1281,7 +1350,7 @@ pub fn load_seat_from_store(
     let Some(current) = load_store_current(&store_dir)? else {
         return Err(AppError::InputCustody);
     };
-    let ledger = load_revocation_ledger_required(&store_dir)?;
+    let ledger = load_effective_revocation_ledger(&store_dir, &current)?;
     let meta = load_generation_meta(&store_dir, &current)?;
 
     let matches: Vec<&PrincipalBinding> = meta
@@ -1370,48 +1439,71 @@ fn rebuild_graph_from_meta(meta: &GenerationMeta) -> Result<(PolicyGraph, BTreeM
         }
     }
 
+    if meta.raw_observe_masks.len() != meta.seats.len()
+        || meta.raw_message_masks.len() != meta.seats.len()
+    {
+        return Err(AppError::ViewInvalid);
+    }
+
     let mut seat_principal: BTreeMap<&str, &PrincipalBinding> = BTreeMap::new();
     for p in &meta.principals {
         seat_principal.insert(p.seat.as_str(), p);
     }
 
+    let valid_mask = if usize::from(seat_count) >= MAX_SEATS {
+        u64::MAX
+    } else {
+        (1u64 << seat_count) - 1
+    };
+
     let mut observe_grants = [0u64; MAX_SEATS];
     let mut message_grants = [0u64; MAX_SEATS];
-    for g in &meta.grants {
-        let Some(&from_idx) = seat_index.get(&g.from) else {
-            return Err(AppError::PolicyInvalid);
-        };
-        let Some(&to_idx) = seat_index.get(&g.to) else {
-            return Err(AppError::PolicyInvalid);
-        };
+    for (from_i, caller_rec) in meta.seats.iter().enumerate() {
+        let raw_obs = meta.raw_observe_masks[from_i];
+        let raw_msg = meta.raw_message_masks[from_i];
+        if (raw_obs & !valid_mask) != 0
+            || (raw_msg & !valid_mask) != 0
+            || (raw_msg & !raw_obs) != 0
+        {
+            observe_grants[from_i] = raw_obs;
+            message_grants[from_i] = raw_msg;
+            continue;
+        }
         let caller_is_same_uid_lead = seat_principal
-            .get(g.from.as_str())
+            .get(caller_rec.id.as_str())
             .is_some_and(|p| p.execution_class == ExecutionClass::SameUidLead);
-        let withhold_restricted = if caller_is_same_uid_lead && !(g.message && !g.observe) {
-            let caller_rec = &meta.seats[usize::from(from_idx)];
+        if !caller_is_same_uid_lead {
+            observe_grants[from_i] = raw_obs;
+            message_grants[from_i] = raw_msg;
+            continue;
+        }
+        let caller_contours: BTreeSet<&str> =
+            caller_rec.contours.iter().map(String::as_str).collect();
+        for to_idx in 0..seat_count {
+            let obs_set = has_bit(raw_obs, to_idx);
+            let msg_set = has_bit(raw_msg, to_idx);
+            if !obs_set && !msg_set {
+                continue;
+            }
             let target_rec = &meta.seats[usize::from(to_idx)];
-            let caller_contours: BTreeSet<&str> =
-                caller_rec.contours.iter().map(String::as_str).collect();
             let target_contours: BTreeSet<&str> =
                 target_rec.contours.iter().map(String::as_str).collect();
             let target_isolated = seat_principal
                 .get(target_rec.id.as_str())
                 .is_some_and(|p| p.execution_class.adversarial_isolation());
-            is_restricted_for_same_uid_lead(
+            let withhold = is_restricted_for_same_uid_lead(
                 &caller_contours,
                 &target_contours,
                 target_rec.class,
                 target_isolated,
-            )
-        } else {
-            false
-        };
-        if !withhold_restricted {
-            if g.observe {
-                observe_grants[usize::from(from_idx)] |= bit_of(to_idx);
-            }
-            if g.message {
-                message_grants[usize::from(from_idx)] |= bit_of(to_idx);
+            );
+            if !withhold {
+                if obs_set {
+                    observe_grants[from_i] |= bit_of(to_idx);
+                }
+                if msg_set {
+                    message_grants[from_i] |= bit_of(to_idx);
+                }
             }
         }
     }
@@ -1481,7 +1573,7 @@ pub fn authorize_delivery_for_peer(
             DeliveryRefusalCode::PolicyUnavailable,
         );
     };
-    let Ok(ledger) = load_revocation_ledger_required(&store_dir) else {
+    let Ok(ledger) = load_effective_revocation_ledger(&store_dir, &current) else {
         return deny_delivery(
             None,
             target,
@@ -1614,10 +1706,13 @@ pub fn authorize_delivery_for_peer(
         if target_rec.revoked || revoked_set.contains(&target_rec.id) {
             return false;
         }
-        let has_configured_grant = meta
-            .grants
-            .iter()
-            .any(|g| g.from == caller_seat && g.to == target_rec.id && g.observe);
+        let has_configured_grant = has_bit(
+            meta.raw_observe_masks[usize::from(caller_idx)],
+            target_idx,
+        ) || has_bit(
+            meta.raw_message_masks[usize::from(caller_idx)],
+            target_idx,
+        );
         if !has_configured_grant {
             return false;
         }

@@ -13,9 +13,10 @@ use pulse_cli::compiler::{
 use pulse_cli::error::AppError;
 use pulse_cli::peercred::VerifiedPeerUid;
 use pulse_cli::schema::{
-    ExecutionClass, GatewayBinding, GrantEntry, MAX_GENERATION_META_BYTES, MAX_POLICY_FILE_BYTES,
-    PrincipalBinding, PulsePolicy, SCHEMA_PULSE_POLICY, SCHEMA_STORE_CURRENT,
-    SCHEMA_TOPOLOGY_EXPORT, SeatClass, StoreCurrent, TopologyExport, TopologySeat, WireRouteMode,
+    DeliveryRefusalCode, ExecutionClass, GatewayBinding, GrantEntry, MAX_POLICY_FILE_BYTES,
+    PrincipalBinding, PulsePolicy, RevocationLedger, SCHEMA_PULSE_POLICY, SCHEMA_REVOCATIONS,
+    SCHEMA_STORE_CURRENT, SCHEMA_TOPOLOGY_EXPORT, SeatClass, StoreCurrent, TopologyExport,
+    TopologySeat, WireRouteMode,
 };
 use pulse_core::{MAX_GUIDE_BYTES, MAX_GUIDE_PEERS, NO_SEAT};
 
@@ -899,7 +900,7 @@ fn cp_pol_dense_64x64_meta_publish_and_readback() -> Result<(), Box<dyn std::err
     let my_uid = peer.as_raw();
 
     // Dense 64-seat topology with all 64 * 63 = 4,032 directed grants using compact TOML
-    // within MAX_POLICY_FILE_BYTES (256 KiB) and compact meta.json within MAX_GENERATION_META_BYTES (512 KiB).
+    // within MAX_POLICY_FILE_BYTES (256 KiB) and compact bitmask meta.json well under 32 KiB.
     let mut seats = Vec::with_capacity(64);
     for i in 0..64usize {
         seats.push(TopologySeat {
@@ -973,7 +974,12 @@ fn cp_pol_dense_64x64_meta_publish_and_readback() -> Result<(), Box<dyn std::err
     assert_eq!(summary.seat_count, 64);
 
     let meta_bytes = fs::read(store_path.join("generations/gen-00000001/meta.json"))?;
-    assert!(meta_bytes.len() <= MAX_GENERATION_META_BYTES);
+    assert!(meta_bytes.len() <= MAX_POLICY_FILE_BYTES);
+    assert!(
+        meta_bytes.len() < 32 * 1024,
+        "compact bitmask GenerationMeta unexpectedly large: {} bytes",
+        meta_bytes.len()
+    );
 
     let view = load_seat_from_store(&store_path, peer)?;
     assert_eq!(view.caller.seat, "s01");
@@ -1168,6 +1174,226 @@ fn cp_pol_crash_recovery_reconcile_store() -> Result<(), Box<dyn std::error::Err
             .join("principals/seat-alpha/.view.json.tmp.99999.0")
             .exists()
     );
+
+    Ok(())
+}
+
+#[test]
+fn cp_pol_pre_commit_crash_discards_uncommitted_tmp_and_allows_retry()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scratch = ScratchDir::new("precommit-crash")?;
+    let store_path = scratch.path().join("store");
+    let (topo1, pol1) = normative_spec001_fixtures();
+    let topo1_path = scratch.path().join("topo1.json");
+    let pol1_path = scratch.path().join("pol1.toml");
+    write_mode(&topo1_path, &serde_json::to_vec_pretty(&topo1)?, 0o600)?;
+    write_mode(&pol1_path, toml::to_string_pretty(&pol1)?.as_bytes(), 0o600)?;
+    compile_store(&topo1_path, &pol1_path, &store_path)?;
+
+    let gen1_cur = fs::read(store_path.join("current.json"))?;
+    let gen1_rev = fs::read(store_path.join("revocations.json"))?;
+
+    // Simulate pre-commit crash during Gen 2 publication:
+    // - orphaned finalized `generations/gen-00000002/` dir left behind BEFORE `current.json` switched
+    // - uncommitted higher-epoch `.revocations.json.tmp.99999.0` revoking `seat-alpha`
+    let orphan_gen2 = store_path.join("generations/gen-00000002");
+    fs::create_dir_all(&orphan_gen2)?;
+    fs::set_permissions(&orphan_gen2, fs::Permissions::from_mode(0o700))?;
+    write_mode(&orphan_gen2.join("meta.json"), b"{}", 0o600)?;
+
+    let uncommitted_ledger = RevocationLedger {
+        schema: SCHEMA_REVOCATIONS.to_string(),
+        revocation_epoch: 5,
+        revoked_seats: vec!["seat-alpha".to_string()],
+    };
+    write_mode(
+        &store_path.join(".revocations.json.tmp.99999.0"),
+        &serde_json::to_vec_pretty(&uncommitted_ledger)?,
+        0o600,
+    )?;
+
+    // Reconcile MUST discard uncommitted tmp ledger (NEVER promoting its revocations!),
+    // sweep orphaned uncommitted gen-00000002, and preserve Gen 1 intact.
+    reconcile_store(&store_path)?;
+    assert_eq!(fs::read(store_path.join("current.json"))?, gen1_cur);
+    assert_eq!(fs::read(store_path.join("revocations.json"))?, gen1_rev);
+    assert!(!store_path.join(".revocations.json.tmp.99999.0").exists());
+    assert!(!orphan_gen2.exists());
+    assert!(load_and_verify_view(&store_path.join("principals/seat-alpha/view.json")).is_ok());
+
+    // Retrying Gen 2 compilation MUST succeed (no false GenerationRollback!).
+    let mut topo2 = topo1;
+    topo2.generation = 2;
+    let mut pol2 = pol1;
+    pol2.policy_generation = 2;
+    let topo2_path = scratch.path().join("topo2.json");
+    let pol2_path = scratch.path().join("pol2.toml");
+    write_mode(&topo2_path, &serde_json::to_vec_pretty(&topo2)?, 0o600)?;
+    write_mode(&pol2_path, toml::to_string_pretty(&pol2)?.as_bytes(), 0o600)?;
+    let s2 = compile_store(&topo2_path, &pol2_path, &store_path)?;
+    assert_eq!(s2.active_generation, 2);
+
+    Ok(())
+}
+
+#[test]
+fn cp_pol_post_commit_pre_revocations_crash_consistent_snapshot()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scratch = ScratchDir::new("postcommit-rev")?;
+    let (sock_a, _sock_b) = UnixStream::pair()?;
+    let peer = VerifiedPeerUid::from_unix_stream(&sock_a)?;
+    let my_uid = peer.as_raw();
+
+    // Case A: peer is seat-alpha; Gen 2 revokes peer's target seat-beta.
+    let topo1 = TopologyExport {
+        schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
+        generation: 1,
+        seats: vec![
+            TopologySeat {
+                id: "seat-root".to_string(),
+                supervisor: None,
+                class: SeatClass::Operator,
+            },
+            TopologySeat {
+                id: "seat-alpha".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Lead,
+            },
+            TopologySeat {
+                id: "seat-beta".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Worker,
+            },
+        ],
+    };
+    let pol1 = PulsePolicy {
+        schema: SCHEMA_PULSE_POLICY.to_string(),
+        policy_generation: 1,
+        revoked: vec![],
+        contours: BTreeMap::new(),
+        domains: BTreeMap::new(),
+        tools: BTreeMap::new(),
+        grants: vec![
+            GrantEntry {
+                from: "seat-alpha".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-alpha".to_string(),
+                to: "seat-beta".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-beta".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+        ],
+        gateways: vec![],
+        principals: vec![
+            PrincipalBinding {
+                uid: my_uid.wrapping_add(1),
+                seat: "seat-root".to_string(),
+                execution_class: ExecutionClass::Owner,
+            },
+            PrincipalBinding {
+                uid: my_uid,
+                seat: "seat-alpha".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+            PrincipalBinding {
+                uid: my_uid.wrapping_add(2),
+                seat: "seat-beta".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+        ],
+    };
+
+    let store_a = scratch.path().join("store-a");
+    let topo1_path = scratch.path().join("topo1.json");
+    let pol1_path = scratch.path().join("pol1.toml");
+    write_mode(&topo1_path, &serde_json::to_vec_pretty(&topo1)?, 0o600)?;
+    write_mode(&pol1_path, toml::to_string_pretty(&pol1)?.as_bytes(), 0o600)?;
+    compile_store(&topo1_path, &pol1_path, &store_a)?;
+
+    let gen1_rev = fs::read(store_a.join("revocations.json"))?;
+    let gen1_beta_view = fs::read(store_a.join("principals/seat-beta/view.json"))?;
+    let gen1_alpha_view = fs::read(store_a.join("principals/seat-alpha/view.json"))?;
+
+    let mut pol2 = pol1.clone();
+    pol2.policy_generation = 2;
+    pol2.revoked = vec!["seat-beta".to_string()];
+    let pol2_path = scratch.path().join("pol2.toml");
+    write_mode(&pol2_path, toml::to_string_pretty(&pol2)?.as_bytes(), 0o600)?;
+    compile_store(&topo1_path, &pol2_path, &store_a)?;
+
+    // Simulate crash immediately after `current.json` switched to Gen 2,
+    // BEFORE live `revocations.json` and `principals/*/view.json` were renamed.
+    write_mode(&store_a.join("revocations.json"), &gen1_rev, 0o600)?;
+    write_mode(
+        &store_a.join("principals/seat-beta/view.json"),
+        &gen1_beta_view,
+        0o640,
+    )?;
+    write_mode(
+        &store_a.join("principals/seat-alpha/view.json"),
+        &gen1_alpha_view,
+        0o640,
+    )?;
+
+    // Even BEFORE reconcile_store runs, Mode A readers see a consistent Gen-2 snapshot!
+    let view_alpha = load_seat_from_store(&store_a, peer)?;
+    assert!(!view_alpha.peers.iter().any(|p| p.seat == "seat-beta"));
+    let dec = authorize_delivery_for_peer(&store_a, peer, "seat-beta", "req-consistent");
+    assert!(!dec.permitted);
+    assert_eq!(dec.bound_generation, 2);
+    assert_eq!(dec.revocation_epoch, 1);
+    assert_eq!(dec.refusal_code, Some(DeliveryRefusalCode::AccessDenied));
+
+    // Reconcile heals live revocations.json and principals/*/view.json idempotently
+    reconcile_store(&store_a)?;
+    let healed_ledger: RevocationLedger =
+        serde_json::from_slice(&fs::read(store_a.join("revocations.json"))?)?;
+    assert_eq!(healed_ledger.revocation_epoch, 1);
+    assert_eq!(healed_ledger.revoked_seats, vec!["seat-beta"]);
+    assert_eq!(
+        load_and_verify_view(&store_a.join("principals/seat-beta/view.json")).err(),
+        Some(AppError::Revoked)
+    );
+    let healed_alpha = load_and_verify_view(&store_a.join("principals/seat-alpha/view.json"))?;
+    assert!(!healed_alpha.peers.iter().any(|p| p.seat == "seat-beta"));
+
+    // Case B: peer itself (seat-beta) is revoked in Gen 2 -> consistent Revoked before reconcile
+    let mut pol1_b = pol1;
+    pol1_b.principals[1].uid = my_uid.wrapping_add(10);
+    pol1_b.principals[2].uid = my_uid;
+    let mut pol2_b = pol1_b.clone();
+    pol2_b.policy_generation = 2;
+    pol2_b.revoked = vec!["seat-beta".to_string()];
+
+    let store_b = scratch.path().join("store-b");
+    let pol1_b_path = scratch.path().join("pol1-b.toml");
+    let pol2_b_path = scratch.path().join("pol2-b.toml");
+    write_mode(&pol1_b_path, toml::to_string_pretty(&pol1_b)?.as_bytes(), 0o600)?;
+    write_mode(&pol2_b_path, toml::to_string_pretty(&pol2_b)?.as_bytes(), 0o600)?;
+    compile_store(&topo1_path, &pol1_b_path, &store_b)?;
+    let gen1_b_rev = fs::read(store_b.join("revocations.json"))?;
+    compile_store(&topo1_path, &pol2_b_path, &store_b)?;
+    write_mode(&store_b.join("revocations.json"), &gen1_b_rev, 0o600)?;
+
+    assert_eq!(
+        load_seat_from_store(&store_b, peer).err(),
+        Some(AppError::Revoked)
+    );
+    let dec_self = authorize_delivery_for_peer(&store_b, peer, "seat-root", "req-self-rev");
+    assert!(!dec_self.permitted);
+    assert_eq!(dec_self.bound_generation, 2);
+    assert_eq!(dec_self.revocation_epoch, 1);
+    assert_eq!(dec_self.refusal_code, Some(DeliveryRefusalCode::Revoked));
 
     Ok(())
 }
