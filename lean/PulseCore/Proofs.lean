@@ -816,9 +816,20 @@ private theorem walkEscSpec_valid (g : types.PolicyGraph) (hp : PolicyValidProps
             have := (hpowAll 0 (by omega)).1
             simp only [parentPow, Nat.add_zero, Option.some.injEq] at this
             exact this.symm
+          have hidx0 : len.val + 0 = len.val := Nat.add_zero len.val
           have hidx1 : len.val + 0 + 1 = len1.val := by omega
-          rw [hidx1, Nat.add_zero, h0]
-          exact UScalar.eq_of_val_eq h1eq
+          have h1 : arrGet (walkEscSpec g hops1 p len1 0#u8 (step + 1)).1 len1.val = p :=
+            UScalar.eq_of_val_eq h1eq
+          calc
+            arrGet (walkEscSpec g hops1 p len1 0#u8 (step + 1)).1 (len.val + 0 + 1)
+                = arrGet (walkEscSpec g hops1 p len1 0#u8 (step + 1)).1 len1.val :=
+                  congrArg (arrGet (walkEscSpec g hops1 p len1 0#u8 (step + 1)).1) hidx1
+            _ = p := h1
+            _ = arrGet g.supervisors cur.val := rfl
+            _ = arrGet g.supervisors (arrGet (walkEscSpec g hops1 p len1 0#u8 (step + 1)).1 len.val).val :=
+                  congrArg (fun x : Std.U8 => arrGet g.supervisors x.val) h0.symm
+            _ = arrGet g.supervisors (arrGet (walkEscSpec g hops1 p len1 0#u8 (step + 1)).1 (len.val + 0)).val :=
+                  congrArg (fun k => arrGet g.supervisors (arrGet (walkEscSpec g hops1 p len1 0#u8 (step + 1)).1 k).val) hidx0.symm
         | succ k' =>
           have hk' : k' + 1 < (walkEscSpec g hops1 p len1 0#u8 (step + 1)).2.1.val - len1.val := by
             rw [hlen1Val]; omega
