@@ -546,6 +546,8 @@ theorem collectPeersSpec_props (peer_mask : Std.U64) :
   simp only [h0, ↓reduceDIte]
   exact arrGet_repeat types.NO_SEAT k (by simpa using hk6)
 
+attribute [irreducible] collectPeersSpec
+
 def projectViewRaw (g : types.PolicyGraph) (caller : Std.U8) : types.ProjectedView :=
   let visible_mask := effectiveObserveRaw g caller
   let messageable_mask := effectiveMessageRaw g caller
