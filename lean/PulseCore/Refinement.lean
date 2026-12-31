@@ -490,6 +490,12 @@ theorem collect_guide_peers_eq (peer_mask : Std.U64) :
   simpa using collect_guide_peers_loop_eq peer_mask _ 0#u8 0#u8 0#usize
     (by simp) (by simp) (by simp) (by simp)
 
+private theorem match_pair2 {α β γ : Type} (a : α) (b : β) (f : α → β → γ) :
+    (let (x, y) := (a, b); f x y) = f a b := rfl
+
+private theorem match_pair3 {α β γ δ : Type} (a : α) (b : β) (c : γ) (f : α → β → γ → δ) :
+    (let (x, y, z) := (a, b, c); f x y z) = f a b c := rfl
+
 theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
     visibility.project_view g caller = liftResult id (projectViewSpec g caller) := by
   unfold visibility.project_view projectViewSpec
@@ -534,7 +540,8 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
         · have h1' : ¬ (raw_sup < g.seat_count) := by rw [UScalar.lt_equiv]; exact h1
           simp [h1', h1]
       rw [hsup_eq, bind_ok]
-      simp only [bit_of_eq, bind_ok, collect_guide_peers_eq]
+      simp only [bit_of_eq, bind_ok]
+      rw [match_pair3, collect_guide_peers_eq, bind_ok]
       rcases hcp : collectPeersSpec
           ((effectiveObserveRaw g caller &&& ~~~bitOfMask caller.val) &&&
             ~~~bitOfMask (if raw_sup.val < g.seat_count.val ∧ raw_sup ≠ caller ∧
@@ -576,10 +583,7 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
             simp [heqc]
         · have h1' : ¬ (gw < g.seat_count) := by rw [UScalar.lt_equiv]; exact h1
           simp [h1', h1]
-      rw [hgw_eq, bind_ok]
-      dsimp only
-      rw [bind_ok]
-      rw [collect_guide_peers_eq, bind_ok]
+      rw [hgw_eq, bind_ok, match_pair2, bind_ok, match_pair3, collect_guide_peers_eq, bind_ok]
       rcases hcp : collectPeersSpec 0#u64 (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0 with ⟨gp, vc, gc⟩
       rfl
 
@@ -800,7 +804,7 @@ theorem walk_to_root_eq (seat_count : Std.U8) (supervisors : Array Std.U8 64#usi
         rw [h0u8]
         rcases walkToRootSpec seat_count.val supervisors start 0#u8 0#u8 0 with ⟨status, depth⟩
         dsimp only
-        split_ifs <;> simp [liftResult]
+        split_ifs <;> simp_all [liftResult]
 
 private def verdictToCore {α : Type} : Verdict α → core.result.Result α types.CoreError
   | .ok v => .Ok v
@@ -1508,7 +1512,7 @@ theorem walk_escalation_chain_eq (g : types.PolicyGraph) (caller : Std.U8) :
         rw [h0u8]
         rcases walkEscSpec g (Array.repeat 64#usize types.NO_SEAT) caller 0#u8 0#u8 0 with ⟨hops1, len, status⟩
         dsimp only
-        split_ifs <;> simp [liftResult]
+        split_ifs <;> simp_all [liftResult]
 
 theorem escalation_chain_eq (g : types.PolicyGraph) (caller : Std.U8) :
     supervision.escalation_chain g caller = liftResult id (escalationChainSpec g caller) := by
