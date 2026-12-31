@@ -496,14 +496,16 @@ private theorem bind_collect_peers_proj {α : Type}
       (fun (gp, vc, gc) => ok (f gp vc gc)) =
     let cp := collectPeersSpec peerVal (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0
     ok (f cp.1 cp.2.1 cp.2.2) := by
+  let k : Array Std.U8 6#usize × Std.U8 × Std.U8 → Result α :=
+    fun (gp, vc, gc) => ok (f gp vc gc)
+  let cp := collectPeersSpec peerVal (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0
   have hmatch : ∀ (p : Array Std.U8 6#usize × Std.U8 × Std.U8),
-      (fun (gp, vc, gc) => ok (f gp vc gc)) p = ok (f p.1 p.2.1 p.2.2) := by
+      k p = ok (f p.1 p.2.1 p.2.2) := by
     rintro ⟨gp, vc, gc⟩
     rfl
   exact Eq.trans
-    (congrArg (fun m => Std.bind m (fun (gp, vc, gc) => ok (f gp vc gc)))
-      (collect_guide_peers_eq peerVal))
-    (Eq.trans (bind_ok _ _) (hmatch _))
+    (congrArg (fun m => Std.bind m k) (collect_guide_peers_eq peerVal))
+    (Eq.trans (bind_ok cp k) (hmatch cp))
 
 theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
     visibility.project_view g caller = liftResult id (projectViewSpec g caller) := by
