@@ -490,6 +490,21 @@ theorem collect_guide_peers_eq (peer_mask : Std.U64) :
   simpa using collect_guide_peers_loop_eq peer_mask _ 0#u8 0#u8 0#usize
     (by simp) (by simp) (by simp) (by simp)
 
+private theorem bind_collect_peers_proj {α : Type}
+    (f : Array Std.U8 6#usize → Std.U8 → Std.U8 → α) (peerVal : Std.U64) :
+    Std.bind (visibility.collect_guide_peers peerVal)
+      (fun (gp, vc, gc) => ok (f gp vc gc)) =
+    let cp := collectPeersSpec peerVal (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0
+    ok (f cp.1 cp.2.1 cp.2.2) := by
+  have hmatch : ∀ (p : Array Std.U8 6#usize × Std.U8 × Std.U8),
+      (fun (gp, vc, gc) => ok (f gp vc gc)) p = ok (f p.1 p.2.1 p.2.2) := by
+    rintro ⟨gp, vc, gc⟩
+    rfl
+  exact Eq.trans
+    (congrArg (fun m => Std.bind m (fun (gp, vc, gc) => ok (f gp vc gc)))
+      (collect_guide_peers_eq peerVal))
+    (Eq.trans (bind_ok _ _) (hmatch _))
+
 theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
     visibility.project_view g caller = liftResult id (projectViewSpec g caller) := by
   unfold visibility.project_view projectViewSpec
@@ -546,7 +561,12 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
                 (effectiveObserveRaw g caller) peerVal (effectiveMessageRaw g caller)
                 visible_peer_count (decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8))
                 guide_peers guide_peer_count))) = _
-      rw [collect_guide_peers_eq, bind_ok]
+      exact bind_collect_peers_proj
+        (fun gp vc gc => core.result.Result.Ok (E := types.CoreError)
+          (types.ProjectedView.mk caller false supVal types.NO_SEAT
+            (effectiveObserveRaw g caller) peerVal (effectiveMessageRaw g caller)
+            vc (decide (vc > types.MAX_GUIDE_PEERS_U8)) gp gc))
+        peerVal
     · simp only [↓reduceIte]
       rw [array_index_usize_ok g.gateway_target _ hidx, U8.cast_Usize_val_eq, bind_ok]
       set gw := arrGet g.gateway_target caller.val
@@ -604,7 +624,12 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
                 (effectiveObserveRaw g caller) 0#u64 (effectiveMessageRaw g caller)
                 visible_peer_count (decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8))
                 guide_peers guide_peer_count))) = _
-      rw [collect_guide_peers_eq, bind_ok]
+      exact bind_collect_peers_proj
+        (fun gp vc gc => core.result.Result.Ok (E := types.CoreError)
+          (types.ProjectedView.mk caller true types.NO_SEAT gwVal
+            (effectiveObserveRaw g caller) 0#u64 (effectiveMessageRaw g caller)
+            vc (decide (vc > types.MAX_GUIDE_PEERS_U8)) gp gc))
+        0#u64
 
 /-! ## FSPEC-002 Supervision, Policy & Escalation Refinement -/
 
