@@ -194,7 +194,9 @@ theorem bitAt_ge_64 {m : Std.U64} {i : Nat} (hi : 64 ≤ i) : bitAt m i = false 
   · simp [hn0]
   · by_cases hn64 : 64 ≤ n
     · simp only [hn0, hn64, ↓reduceIte, bitAt_max_u64]
-      by_cases hi : i < 64 <;> simp [hi] <;> omega
+      by_cases hi : i < 64
+      · simp [hi]; omega
+      · simp [hi]
     · simp only [hn0, hn64, ↓reduceIte]
       rw [bitAt_eq_testBit]
       have hlt : 2 ^ n - 1 < 2 ^ 64 := by
@@ -205,7 +207,9 @@ theorem bitAt_ge_64 {m : Std.U64} {i : Nat} (hi : 64 ≤ i) : bitAt m i = false 
         change (BitVec.ofNat 64 (2 ^ n - 1)).toNat = 2 ^ n - 1
         rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt]
       rw [hval, Nat.testBit_two_pow_sub_one]
-      by_cases hi : i < n <;> simp [hi] <;> omega
+      by_cases hi : i < n
+      · simp [hi]; omega
+      · simp [hi]
 
 theorem u64_eq_of_bitAt (a b : Std.U64) (h : ∀ i, i < 64 → bitAt a i = bitAt b i) : a = b := by
   apply U64.bv_eq_imp_eq
@@ -272,7 +276,9 @@ theorem checkCallerSpec_ok_iff (g : types.PolicyGraph) (caller : Std.U8) :
     by_cases hcu : caller.val ≥ g.seat_count.val
     · simp [hcu]
     · simp only [hcu, ↓reduceIte]
-      cases hrev : bitAt g.revoked_mask caller.val <;> simp <;> omega
+      cases hrev : bitAt g.revoked_mask caller.val with
+      | false => simp; omega
+      | true => simp
 
 /-! ## FSPEC-001: Visibility, Canonical Peer Selection & Noninterference -/
 
@@ -680,8 +686,8 @@ theorem parentPow_lt (n : Nat) (sup : Array Std.U8 64#usize) (k i j : Nat)
       rw [hm] at h
       dsimp only at h
       by_cases hbad : parentAt sup x = 255 ∨ parentAt sup x ≥ n
-      · rw [if_pos hbad] at h; cases h
-      · rw [if_neg hbad] at h
+      · rw [ite_eq_left hbad] at h; cases h
+      · rw [ite_eq_right hbad] at h
         simp only [Option.some.injEq] at h
         omega
 
@@ -1199,13 +1205,13 @@ theorem labelSliceOk_iff (a : Array Std.U8 64#usize) (len : Nat) :
   | zero =>
     intro i prevDot hi
     have hge : ¬ i < len := by omega
-    rw [labelSliceOk, dif_neg hge]
+    rw [labelSliceOk, dite_eq_right hge]
     simp only [true_iff]
     refine ⟨by intro k _ _; omega, by intro _ _; omega, by intro k _ _; omega⟩
   | succ r ih =>
     intro i prevDot hi
     have hilt : i < len := by omega
-    rw [labelSliceOk, dif_pos hilt]
+    rw [labelSliceOk, dite_eq_left hilt]
     simp only [Bool.and_eq_true, Bool.not_eq_true',
       Bool.and_eq_false_iff, decide_eq_false_iff_not]
     have htail := ih (i + 1) (decide ((arrGet a i).val = 46)) (by omega)
@@ -1428,19 +1434,19 @@ private theorem copyFromList_arrGet (start : Nat) (src : List Std.U8)
       pack_usize_val (by omega)
     by_cases hgt : start + (i + 1) ≤ j ∧ j < start + src.length
     · have hge : start + i ≤ j ∧ j < start + src.length := by omega
-      rw [dif_pos hgt, dif_pos hge]
-    · rw [dif_neg hgt]
+      rw [dite_eq_left hgt, dite_eq_left hge]
+    · rw [dite_eq_right hgt]
       by_cases heq : j = start + i
       · subst heq
         have hge : start + i ≤ start + i ∧ start + i < start + src.length := by omega
-        rw [dif_pos hge]
+        rw [dite_eq_left hge]
         have hset := arrGet_set_eq a (pack (start + i)) (src[i]'hilt) (by simp [hp]; omega)
         rw [hp] at hset
         rw [hset]
         congr 1
         omega
       · have hno : ¬ (start + i ≤ j ∧ j < start + src.length) := by omega
-        rw [dif_neg hno]
+        rw [dite_eq_right hno]
         exact arrGet_set_ne a (pack (start + i)) j (src[i]'hilt) (by rw [hp]; exact heq)
 
 theorem copyFromList_take (a : Array Std.U8 1024#usize) (bs src : List Std.U8)
@@ -1462,7 +1468,7 @@ theorem copyFromList_take (a : Array Std.U8 1024#usize) (bs src : List Std.U8)
   rw [copyFromList_arrGet bs.length src hfit src.length 0 a (by omega) j hj1024]
   by_cases hlt : j < bs.length
   · have hno : ¬ (bs.length + 0 ≤ j ∧ j < bs.length + src.length) := by omega
-    rw [dif_neg hno]
+    rw [dite_eq_right hno]
     rw [List.getElem_append_left hlt]
     have ha : a.val.length = 1024 := by simp
     have hja : j < a.val.length := by omega
@@ -1473,7 +1479,7 @@ theorem copyFromList_take (a : Array Std.U8 1024#usize) (bs src : List Std.U8)
     simp only [htake]
   · have hge : bs.length + 0 ≤ j ∧ j < bs.length + src.length := by
       rw [List.length_append] at hj2; omega
-    rw [dif_pos hge]
+    rw [dite_eq_left hge]
     rw [List.getElem_append_right (by omega)]
 
 def BufMatches (out : types.RenderedGuide) (bs : List Std.U8) (pc : Std.U8) : Prop :=
@@ -1632,7 +1638,7 @@ theorem bufMatches_pushLabel {out : types.RenderedGuide} {bs : List Std.U8} {pc 
   obtain ⟨hlen, _, hpc, htake⟩ := hm
   unfold pushLabelSpec
   have hcond : lb.len.val ≤ 64 ∧ out.len.val + lb.len.val ≤ 1024 := ⟨h64, by omega⟩
-  rw [if_pos hcond]
+  rw [ite_eq_left hcond]
   have hlbl := labelBytes_length h64
   refine ⟨?_, ?_, hpc, ?_⟩
   · rw [pack_u16_val (by omega), hlen, List.length_append, hlbl]
@@ -1698,13 +1704,13 @@ theorem bufMatches_pushPeerListAux (peerLabels : Array types.LabelBuf 6#usize) (
             (arrGet peerLabels i))
           peerLabels limit (i + 1) := by
       conv_lhs => unfold pushPeerListSpec
-      rw [dif_pos hilt]
+      rw [dite_eq_left hilt]
     rw [hpstep]
     have haux : peerListBytesAux peerLabels i limit =
         (if i > 0 then [44#u8, 32#u8] else []) ++ labelBytes (arrGet peerLabels i) ++
           peerListBytesAux peerLabels (i + 1) limit := by
       conv_lhs => unfold peerListBytesAux
-      rw [dif_pos hilt]
+      rw [dite_eq_left hilt]
     rw [haux] at hfit ⊢
     simp only [List.length_append] at hfit
     have hlb64 := hlen i (Nat.le_refl i) hilt
@@ -1837,11 +1843,11 @@ theorem renderGuideBlockSpec_ok_props (view : types.ProjectedView)
     · unfold renderGuideBlockSpec
       rw [hvalid]
       dsimp only
-      exact if_pos hcg
+      exact ite_eq_left hcg
     · have hgt : guideTemplateBytes view callerLabel escalationLabel peerLabels = withEscBs := by
         unfold guideTemplateBytes
         dsimp only
-        exact if_pos hcg
+        exact ite_eq_left hcg
       rw [hgt]
       exact hm5
     · have hl := hm5.1; omega
@@ -1886,14 +1892,14 @@ theorem renderGuideBlockSpec_ok_props (view : types.ProjectedView)
         · unfold renderGuideBlockSpec
           rw [hvalid]
           dsimp only
-          rw [if_neg hcg, if_pos hpos, if_pos htr]
+          rw [ite_eq_right hcg, ite_eq_left hpos, ite_eq_left htr]
         · have hgt : guideTemplateBytes view callerLabel escalationLabel peerLabels =
               withEscBs ++ prefixPeersList ++
                 peerListBytesAux peerLabels 0 (min view.guide_peer_count.val 6) ++
                 suffixMoreList ++ [10#u8] := by
             unfold guideTemplateBytes
             dsimp only
-            rw [if_neg hcg, if_pos hpos, if_pos htr]
+            rw [ite_eq_right hcg, ite_eq_left hpos, ite_eq_left htr]
             rfl
           rw [hgt]
           exact h8b
@@ -1911,13 +1917,13 @@ theorem renderGuideBlockSpec_ok_props (view : types.ProjectedView)
         · unfold renderGuideBlockSpec
           rw [hvalid]
           dsimp only
-          rw [if_neg hcg, if_pos hpos, if_neg htr]
+          rw [ite_eq_right hcg, ite_eq_left hpos, ite_eq_right htr]
         · have hgt : guideTemplateBytes view callerLabel escalationLabel peerLabels =
               withEscBs ++ prefixPeersList ++
                 peerListBytesAux peerLabels 0 (min view.guide_peer_count.val 6) ++ [10#u8] := by
             unfold guideTemplateBytes
             dsimp only
-            rw [if_neg hcg, if_pos hpos, if_neg htr, List.append_nil]
+            rw [ite_eq_right hcg, ite_eq_left hpos, ite_eq_right htr, List.append_nil]
             rfl
           rw [hgt]
           exact h8
@@ -1930,11 +1936,11 @@ theorem renderGuideBlockSpec_ok_props (view : types.ProjectedView)
       · unfold renderGuideBlockSpec
         rw [hvalid]
         dsimp only
-        rw [if_neg hcg, if_neg hpos]
+        rw [ite_eq_right hcg, ite_eq_right hpos]
       · have hgt : guideTemplateBytes view callerLabel escalationLabel peerLabels = withEscBs := by
           unfold guideTemplateBytes
           dsimp only
-          rw [if_neg hcg, if_neg hpos]
+          rw [ite_eq_right hcg, ite_eq_right hpos]
         rw [hgt]
         exact hm5
       · have hl := hm5.1; omega
@@ -2048,8 +2054,8 @@ theorem guideTemplateBytes_safe (view : types.ProjectedView)
         · rcases List.mem_append.mp hb2 with h1 | h2
           · exact hbase b h1
           · by_cases hcg : view.caller_is_guest = true
-            · rw [if_pos hcg] at h2; exact list_safe_gw b h2
-            · rw [if_neg hcg] at h2; exact list_safe_sup b h2
+            · rw [ite_eq_left hcg] at h2; exact list_safe_gw b h2
+            · rw [ite_eq_right hcg] at h2; exact list_safe_sup b h2
         · exact labelBytes_safe (hescV hh) b h3
       · simp only [List.mem_singleton] at h4; subst h4; exact Or.inr rfl
     · have hhf : hescVal = false := Bool.eq_false_iff.mpr hh
@@ -2059,12 +2065,12 @@ theorem guideTemplateBytes_safe (view : types.ProjectedView)
   unfold guideTemplateBytes at hb
   dsimp only at hb
   by_cases hcg : view.caller_is_guest = true
-  · rw [if_pos hcg] at hb
+  · rw [ite_eq_left hcg] at hb
     exact hwesc b hb
   · have hcgf : view.caller_is_guest = false := Bool.eq_false_iff.mpr hcg
-    rw [if_neg hcg] at hb
+    rw [ite_eq_right hcg] at hb
     by_cases hpos : view.guide_peer_count.val > 0
-    · rw [if_pos hpos] at hb
+    · rw [ite_eq_left hpos] at hb
       rcases List.mem_append.mp hb with hb1 | h5
       · rcases List.mem_append.mp hb1 with hb2 | h4
         · rcases List.mem_append.mp hb2 with hb3 | h3
@@ -2076,10 +2082,10 @@ theorem guideTemplateBytes_safe (view : types.ProjectedView)
               (min view.guide_peer_count.val 6) 0 (by omega)
               (fun k _ hk => hpeersV hcgf k (by omega)) b h3
         · by_cases htr : view.peers_truncated = true
-          · rw [if_pos htr] at h4; exact list_safe_more b h4
-          · rw [if_neg htr] at h4; simp at h4
+          · rw [ite_eq_left htr] at h4; exact list_safe_more b h4
+          · rw [ite_eq_right htr] at h4; simp at h4
       · simp only [List.mem_singleton] at h5; subst h5; exact Or.inr rfl
-    · rw [if_neg hpos] at hb
+    · rw [ite_eq_right hpos] at hb
       exact hwesc b hb
 
 end PulseCore

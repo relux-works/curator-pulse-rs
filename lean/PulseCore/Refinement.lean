@@ -250,7 +250,7 @@ theorem check_caller_eq (g : types.PolicyGraph) (caller : Std.U8) :
   unfold types.check_caller checkCallerSpec
   by_cases h0 : g.seat_count.val = 0
   · have heq : g.seat_count = 0#u8 := UScalar.eq_of_val_eq h0
-    simp [heq, h0, liftResult]
+    simp [heq, liftResult]
   · have hne : g.seat_count ≠ 0#u8 := fun h => h0 (UScalar.val_eq_of_eq h)
     simp only [hne, ↓reduceIte]
     by_cases hgt : g.seat_count.val > 64
@@ -294,12 +294,12 @@ theorem effective_observe_mask_eq (g : types.PolicyGraph) (caller : Std.U8) :
     cases hguest : bitAt g.is_guest caller.val
     · simp only [Bool.false_eq_true, ↓reduceIte]
       have hidx : (UScalar.cast .Usize caller).val < (64#usize).val := by
-        simp [U8.cast_Usize_val_eq]; exact hcal64
+        simp; exact hcal64
       rw [array_index_usize_ok g.observe_grants _ hidx, U8.cast_Usize_val_eq]
       simp
     · simp only [↓reduceIte]
       have hidx : (UScalar.cast .Usize caller).val < (64#usize).val := by
-        simp [U8.cast_Usize_val_eq]; exact hcal64
+        simp; exact hcal64
       rw [array_index_usize_ok g.gateway_target _ hidx, U8.cast_Usize_val_eq, bind_ok]
       set gw := arrGet g.gateway_target caller.val
       by_cases hgw_lt : gw.val < g.seat_count.val
@@ -347,7 +347,7 @@ theorem effective_message_mask_eq (g : types.PolicyGraph) (caller : Std.U8) :
       | ok u => cases u; exact (checkCallerSpec_ok_iff g caller).mp hc
     have hidx : (UScalar.cast .Usize caller).val < (64#usize).val := by
       obtain ⟨_, hsc64, hcal_lt, _⟩ := hact
-      simp [U8.cast_Usize_val_eq]; omega
+      simp; omega
     simp only [liftResult, id_eq, bind_ok, try_branch_ok, lift_eq_ok, bit_of_eq]
     rw [array_index_usize_ok g.message_grants _ hidx, U8.cast_Usize_val_eq]
     simp
@@ -372,30 +372,30 @@ theorem check_route_eq (g : types.PolicyGraph) (caller target : Std.U8) :
         | ok u => cases u; exact (checkCallerSpec_ok_iff g caller).mp hc
       simp only [liftResult, id_eq, bind_ok, try_branch_ok]
       by_cases hself : target = caller
-      · simp [hself, liftResult]
+      · simp [hself]
       · simp only [hself, false_or, ↓reduceIte]
         by_cases hoob : target.val ≥ g.seat_count.val
         · have hoob' : target ≥ g.seat_count := by rw [ge_iff_le, UScalar.le_equiv]; exact hoob
-          simp [hoob', hoob, liftResult]
+          simp [hoob', hoob]
         · have hoob' : ¬ (target ≥ g.seat_count) := by rw [ge_iff_le, UScalar.le_equiv]; exact hoob
           simp only [hoob', hoob, false_or, ↓reduceIte]
           rw [has_bit_eq, bind_ok]
           cases hobs : bitAt obs target.val
-          · simp [liftResult]
+          · simp
           · simp only [Bool.true_eq_false, ↓reduceIte]
             rw [has_bit_eq, bind_ok]
             cases hmsg : bitAt msg target.val
-            · simp [liftResult]
+            · simp
             · simp only [Bool.true_eq_false, ↓reduceIte]
               rw [has_bit_eq, bind_ok]
               cases hguest : bitAt g.is_guest caller.val
               · simp only [Bool.false_eq_true, ↓reduceIte, lift_eq_ok, bind_ok]
                 have hidx : (UScalar.cast .Usize caller).val < (64#usize).val := by
                   obtain ⟨_, hsc64, hcal_lt, _⟩ := hact
-                  simp [U8.cast_Usize_val_eq]; omega
+                  simp; omega
                 rw [array_index_usize_ok g.supervisors _ hidx, U8.cast_Usize_val_eq, bind_ok]
-                split_ifs <;> simp [liftResult]
-              · simp [liftResult]
+                split_ifs <;> simp
+              · simp
 
 theorem check_local_route_eq (caller_is_guest target_is_self target_matches_gateway
     target_is_supervisor target_observed target_messageable : Bool) :
@@ -452,7 +452,7 @@ theorem collect_guide_peers_loop_eq (peer_mask : Std.U64)
               ok (gp.set (UScalar.cast .Usize gc) (pack idx.val)) := by
             rw [hseat]
             exact array_update_ok gp (UScalar.cast .Usize gc) (pack idx.val)
-              (by simp [U8.cast_Usize_val_eq]; exact hgc_lt)
+              (by simp; exact hgc_lt)
           have hgc1 : gc + 1#u8 = ok (pack (gc.val + 1)) := u8_add_one_eq gc (by omega)
           have hgc1_val : (pack (ty := .U8) (gc.val + 1)).val = gc.val + 1 := pack_u8_val (by omega)
           refine ⟨(gp.set (UScalar.cast .Usize gc) (pack idx.val),
@@ -521,7 +521,7 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
       obtain ⟨_, hsc64, hcal_lt, _⟩ := hact
       omega
     have hidx : (UScalar.cast .Usize caller).val < (64#usize).val := by
-      simp [U8.cast_Usize_val_eq]; exact hcal64
+      simp; exact hcal64
     simp only [effectiveObserveSpec, hc, liftResult, id_eq, bind_ok, try_branch_ok]
     rw [effective_message_mask_eq]
     simp only [effectiveMessageSpec, effectiveObserveSpec, hc, liftResult, id_eq, bind_ok,
@@ -697,7 +697,7 @@ theorem check_supervisor_bounds_loop_eq (seat_count : Std.U8) (supervisors : Arr
         · dsimp only [spec]
           rw [hi1_val]
           conv_rhs => unfold checkSupBoundsSpec
-          simp [hltN, hec, ec', sup]
+          simp [hltN, ec', sup]
       · refine ⟨(ec, pack (idx.val + 1)), ?_, ?_, ?_, ?_⟩
         · simp [hec, hi1]
         · dsimp only [inv]; omega
@@ -721,7 +721,7 @@ theorem check_supervisor_bounds_eq (seat_count : Std.U8) (supervisors : Array St
   unfold supervision.check_supervisor_bounds checkSupBoundsVerdict
   by_cases h0 : seat_count.val = 0
   · have heq : seat_count = 0#u8 := UScalar.eq_of_val_eq h0
-    simp [heq, h0, liftResult]
+    simp [heq, liftResult]
   · have hne : seat_count ≠ 0#u8 := fun h => h0 (UScalar.val_eq_of_eq h)
     simp only [hne, ↓reduceIte]
     by_cases hgt : seat_count.val > 64
@@ -760,7 +760,7 @@ theorem walk_to_root_loop_eq (seat_count : Std.U8) (supervisors : Array Std.U8 6
       simp only [hlt', ↓reduceIte]
       by_cases hs0 : s = 0#u8
       · have hidx : (UScalar.cast .Usize c).val < (64#usize).val := by
-          simp [U8.cast_Usize_val_eq]; omega
+          simp; omega
         simp only [hs0, ↓reduceIte, lift_eq_ok, bind_ok,
           array_index_usize_ok supervisors _ hidx, U8.cast_Usize_val_eq]
         set p := arrGet supervisors c.val
@@ -772,7 +772,7 @@ theorem walk_to_root_loop_eq (seat_count : Std.U8) (supervisors : Array Std.U8 6
           · dsimp only [spec]
             rw [hst1_val]
             conv_rhs => unfold walkToRootSpec
-            simp [hlt, hs0, hpNo, p]
+            simp [hlt, hpNo, p]
         · simp only [hpNo, ↓reduceIte]
           by_cases hpGe : p.val ≥ seat_count.val
           · have hpGe' : p ≥ seat_count := by rw [ge_iff_le, UScalar.le_equiv]; exact hpGe
@@ -783,7 +783,7 @@ theorem walk_to_root_loop_eq (seat_count : Std.U8) (supervisors : Array Std.U8 6
             · dsimp only [spec]
               rw [hst1_val]
               conv_rhs => unfold walkToRootSpec
-              simp [hlt, hs0, hpNo, hpGe, p]
+              simp [hlt, hpNo, hpGe, p]
           · have hpGe' : ¬ (p ≥ seat_count) := by rw [ge_iff_le, UScalar.le_equiv]; exact hpGe
             simp only [hpGe', ↓reduceIte]
             by_cases hpSelf : p = c
@@ -804,7 +804,7 @@ theorem walk_to_root_loop_eq (seat_count : Std.U8) (supervisors : Array Std.U8 6
               · dsimp only [spec]
                 rw [hst1_val]
                 conv_rhs => unfold walkToRootSpec
-                simp [hlt, hs0, hpNo, hpGe, hpSelf, p]
+                simp [hlt, hpNo, hpGe, hpSelf, p]
       · refine ⟨(c, s, d, pack (st.val + 1)), ?_, ?_, ?_, ?_⟩
         · simp [hs0, hst1]
         · exact ⟨hc_lt, by omega⟩
@@ -827,7 +827,7 @@ theorem walk_to_root_eq (seat_count : Std.U8) (supervisors : Array Std.U8 64#usi
   unfold supervision.walk_to_root walkToRootVerdict
   by_cases h0 : seat_count.val = 0
   · have heq : seat_count = 0#u8 := UScalar.eq_of_val_eq h0
-    simp [heq, h0, liftResult]
+    simp [heq, liftResult]
   · have hne : seat_count ≠ 0#u8 := fun h => h0 (UScalar.val_eq_of_eq h)
     simp only [hne, ↓reduceIte]
     by_cases hgt : seat_count.val > 64
@@ -940,7 +940,7 @@ theorem check_supervisor_acyclic_eq (seat_count : Std.U8) (supervisors : Array S
   unfold supervision.check_supervisor_acyclic checkSupAcyclicVerdict
   by_cases h0 : seat_count.val = 0
   · have heq : seat_count = 0#u8 := UScalar.eq_of_val_eq h0
-    simp [heq, h0, liftResult]
+    simp [heq, liftResult]
   · have hne : seat_count ≠ 0#u8 := fun h => h0 (UScalar.val_eq_of_eq h)
     simp only [hne, ↓reduceIte]
     by_cases hgt : seat_count.val > 64
@@ -961,7 +961,7 @@ theorem validate_supervision_eq (seat_count : Std.U8) (supervisors : Array Std.U
   unfold supervision.validate_supervision validateSupervisionSpec
   by_cases h0 : seat_count.val = 0
   · have heq : seat_count = 0#u8 := UScalar.eq_of_val_eq h0
-    simp [heq, h0, liftResult]
+    simp [heq, liftResult]
   · have hne : seat_count ≠ 0#u8 := fun h => h0 (UScalar.val_eq_of_eq h)
     simp only [hne, ↓reduceIte]
     by_cases hgt : seat_count.val > 64
@@ -978,8 +978,8 @@ theorem validate_supervision_eq (seat_count : Std.U8) (supervisors : Array Std.U
         cases u
         simp only [liftResult, id_eq, bind_ok, try_branch_ok, check_supervisor_acyclic_eq]
         cases checkSupAcyclicVerdict seat_count supervisors with
-        | error e => simp [liftResult]
-        | ok u2 => cases u2; simp [liftResult]
+        | error e => simp
+        | ok u2 => cases u2; simp
 
 theorem check_grant_bounds_loop_eq (obs msg : Array Std.U64 64#usize) (invalid : Std.U64)
     (count : Std.Usize) (ok1 : Bool) (i : Std.Usize)
@@ -1062,7 +1062,7 @@ theorem check_message_implies_observe_loop_eq (obs msg : Array Std.U64 64#usize)
         dsimp only [ok2]
         by_cases h0 : (arrGet msg idx.val &&& ~~~arrGet obs idx.val) = 0#u64
         · simp [h0]
-        · simp [bne_iff_ne.mpr h0, beq_iff_eq, h0]
+        · simp [bne_iff_ne.mpr h0, h0]
       refine ⟨(ok2, pack (idx.val + 1)), ?_, ?_, ?_, ?_⟩
       · rw [hstep_eq, bind_ok, hi1, bind_ok]
       · dsimp only [inv]; omega
@@ -1290,7 +1290,7 @@ theorem validate_policy_eq (g : types.PolicyGraph) :
   unfold supervision.validate_policy validatePolicySpec
   by_cases h0 : g.seat_count.val = 0
   · have heq : g.seat_count = 0#u8 := UScalar.eq_of_val_eq h0
-    simp [heq, h0, liftResult]
+    simp [heq, liftResult]
   · have hne : g.seat_count ≠ 0#u8 := fun h => h0 (UScalar.val_eq_of_eq h)
     simp only [hne, ↓reduceIte]
     by_cases hgt : g.seat_count.val > 64
@@ -1310,12 +1310,12 @@ theorem validate_policy_eq (g : types.PolicyGraph) :
         by_cases hg2 : (g.is_gateway &&& invalid) ≠ 0#u64
         · simp [bne_iff_ne.mpr hg2, hg2, liftResult]
         · simp only [not_not] at hg2
-          simp only [hg2, bne_self_eq_false, Bool.false_eq_true, ne_eq, not_true_eq_false,
+          simp only [hg2, bne_self_eq_false, Bool.false_eq_true, not_true_eq_false,
             false_or, ↓reduceIte]
           by_cases hg3 : (g.revoked_mask &&& invalid) ≠ 0#u64
           · simp [bne_iff_ne.mpr hg3, hg3, liftResult]
           · simp only [not_not] at hg3
-            simp only [hg3, bne_self_eq_false, Bool.false_eq_true, ne_eq, not_true_eq_false,
+            simp only [hg3, bne_self_eq_false, Bool.false_eq_true, not_true_eq_false,
               ↓reduceIte]
             have hgb : supervision.check_grant_bounds g (validSeatMask g.seat_count.val) =
                 ok (if grantBoundsOk g.observe_grants g.message_grants invalid g.seat_count.val 0
@@ -1347,7 +1347,7 @@ theorem validate_policy_eq (g : types.PolicyGraph) :
                   cases msgImpliesObsOk g.observe_grants g.message_grants g.seat_count.val 0 <;> rfl
                 rw [hmo, bind_ok]
                 cases hmov : msgImpliesObsOk g.observe_grants g.message_grants g.seat_count.val 0
-                · simp [liftResult]
+                · simp
                 · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, try_branch_ok, bind_ok]
                   have hgr : supervision.check_guest_rules g =
                       ok (if (g.is_guest &&& g.is_gateway) ≠ 0#u64 ∨
@@ -1374,7 +1374,7 @@ theorem validate_policy_eq (g : types.PolicyGraph) :
                   · cases guestRulesOk g.seat_count g.supervisors g.is_guest g.is_gateway
                         g.observe_grants g.message_grants g.gateway_target g.revoked_mask
                         g.seat_count.val 0
-                    · simp [hgg, liftResult]
+                    · simp [hgg]
                     · simp only [hgg, ne_eq, not_true_eq_false, Bool.not_true, Bool.false_eq_true,
                         or_self, ↓reduceIte, try_branch_ok, bind_ok]
                       have hsa : supervision.check_supervisor_auth g =
@@ -1391,8 +1391,8 @@ theorem validate_policy_eq (g : types.PolicyGraph) :
                           g.revoked_mask g.seat_count.val 0 <;> rfl
                       rw [hsa, bind_ok]
                       cases supAuthOk g.supervisors g.is_guest g.observe_grants g.message_grants
-                          g.revoked_mask g.seat_count.val 0 <;> simp [liftResult]
-                  · simp [hgg, liftResult]
+                          g.revoked_mask g.seat_count.val 0 <;> simp
+                  · simp [hgg]
 
 theorem walk_escalation_chain_loop_eq (g : types.PolicyGraph)
     (hops : Array Std.U8 64#usize) (cur len status step : Std.U8)
@@ -1420,9 +1420,9 @@ theorem walk_escalation_chain_loop_eq (g : types.PolicyGraph)
       simp only [hlt', ↓reduceIte]
       by_cases hs0 : s = 0#u8
       · have hlenIdx : (UScalar.cast .Usize l).val < (64#usize).val := by
-          simp [U8.cast_Usize_val_eq]; omega
+          simp; omega
         have hcIdx : (UScalar.cast .Usize c).val < (64#usize).val := by
-          simp [U8.cast_Usize_val_eq]; omega
+          simp; omega
         have hl1 : l + 1#u8 = ok (pack (l.val + 1)) := u8_add_one_eq l (by omega)
         have hl1_val : (pack (ty := .U8) (l.val + 1)).val = l.val + 1 := pack_u8_val (by omega)
         simp only [hs0, ↓reduceIte, lift_eq_ok, bind_ok,
@@ -1438,7 +1438,7 @@ theorem walk_escalation_chain_loop_eq (g : types.PolicyGraph)
           · dsimp only [spec]
             rw [hst1_val]
             conv_rhs => unfold walkEscSpec
-            simp [hlt, hs0, hpNo, hp1, p]
+            simp [hlt, hpNo, hp1, p]
         · simp only [hpNo, ↓reduceIte]
           by_cases hpGe : p.val ≥ g.seat_count.val
           · have hpGe' : p ≥ g.seat_count := by rw [ge_iff_le, UScalar.le_equiv]; exact hpGe
@@ -1449,7 +1449,7 @@ theorem walk_escalation_chain_loop_eq (g : types.PolicyGraph)
             · dsimp only [spec]
               rw [hst1_val]
               conv_rhs => unfold walkEscSpec
-              simp [hlt, hs0, hpNo, hpGe, hp1, p]
+              simp [hlt, hpNo, hpGe, hp1, p]
           · have hpGe' : ¬ (p ≥ g.seat_count) := by rw [ge_iff_le, UScalar.le_equiv]; exact hpGe
             simp only [hpGe', ↓reduceIte]
             by_cases hpSelf : p = c
@@ -1465,11 +1465,11 @@ theorem walk_escalation_chain_loop_eq (g : types.PolicyGraph)
                 simp [hlt, hcNo, hcGe, hpSelf, hp1, p]
             · simp only [hpSelf, ↓reduceIte, has_bit_eq, bind_ok]
               cases hpg : bitAt g.is_guest p.val
-              · simp only [Bool.false_eq_true, ↓reduceIte, has_bit_eq, bind_ok]
+              · simp only [Bool.false_eq_true, ↓reduceIte]
                 cases hpr : bitAt g.revoked_mask p.val
                 · simp only [Bool.false_eq_true, ↓reduceIte,
                     array_index_usize_ok g.observe_grants _ hcIdx, U8.cast_Usize_val_eq,
-                    bind_ok, has_bit_eq]
+                    bind_ok]
                   cases hpo : bitAt (arrGet g.observe_grants c.val) p.val
                   · refine ⟨(hp1, c, pack (l.val + 1), 5#u8, pack (st.val + 1)), ?_, ?_, ?_, ?_⟩
                     · simp [hst1]
@@ -1478,9 +1478,9 @@ theorem walk_escalation_chain_loop_eq (g : types.PolicyGraph)
                     · dsimp only [spec]
                       rw [hst1_val]
                       conv_rhs => unfold walkEscSpec
-                      simp [hlt, hs0, hpNo, hpGe, hpSelf, hpg, hpr, hpo, hp1, p]
+                      simp [hlt, hpNo, hpGe, hpSelf, hpg, hpr, hpo, hp1, p]
                   · simp only [↓reduceIte, array_index_usize_ok g.message_grants _ hcIdx,
-                      U8.cast_Usize_val_eq, bind_ok, has_bit_eq]
+                      U8.cast_Usize_val_eq, bind_ok]
                     cases hpm : bitAt (arrGet g.message_grants c.val) p.val
                     · refine ⟨(hp1, c, pack (l.val + 1), 5#u8, pack (st.val + 1)), ?_, ?_, ?_, ?_⟩
                       · simp [hst1]
@@ -1489,7 +1489,7 @@ theorem walk_escalation_chain_loop_eq (g : types.PolicyGraph)
                       · dsimp only [spec]
                         rw [hst1_val]
                         conv_rhs => unfold walkEscSpec
-                        simp [hlt, hs0, hpNo, hpGe, hpSelf, hpg, hpr, hpo, hpm, hp1, p]
+                        simp [hlt, hpNo, hpGe, hpSelf, hpg, hpr, hpo, hpm, hp1, p]
                     · refine ⟨(hp1, p, pack (l.val + 1), 0#u8, pack (st.val + 1)), ?_, ?_, ?_, ?_⟩
                       · simp [hst1]
                       · exact ⟨by omega, by omega, by omega⟩
@@ -1497,7 +1497,7 @@ theorem walk_escalation_chain_loop_eq (g : types.PolicyGraph)
                       · dsimp only [spec]
                         rw [hst1_val]
                         conv_rhs => unfold walkEscSpec
-                        simp [hlt, hs0, hpNo, hpGe, hpSelf, hpg, hpr, hpo, hpm, hp1, p]
+                        simp [hlt, hpNo, hpGe, hpSelf, hpg, hpr, hpo, hpm, hp1, p]
                 · refine ⟨(hp1, c, pack (l.val + 1), 5#u8, pack (st.val + 1)), ?_, ?_, ?_, ?_⟩
                   · simp [hst1]
                   · exact ⟨hc_lt, by omega, by omega⟩
@@ -1505,7 +1505,7 @@ theorem walk_escalation_chain_loop_eq (g : types.PolicyGraph)
                   · dsimp only [spec]
                     rw [hst1_val]
                     conv_rhs => unfold walkEscSpec
-                    simp [hlt, hs0, hpNo, hpGe, hpSelf, hpg, hpr, hp1, p]
+                    simp [hlt, hpNo, hpGe, hpSelf, hpg, hpr, hp1, p]
               · refine ⟨(hp1, c, pack (l.val + 1), 4#u8, pack (st.val + 1)), ?_, ?_, ?_, ?_⟩
                 · simp [hst1]
                 · exact ⟨hc_lt, by omega, by omega⟩
@@ -1513,7 +1513,7 @@ theorem walk_escalation_chain_loop_eq (g : types.PolicyGraph)
                 · dsimp only [spec]
                   rw [hst1_val]
                   conv_rhs => unfold walkEscSpec
-                  simp [hlt, hs0, hpNo, hpGe, hpSelf, hpg, hp1, p]
+                  simp [hlt, hpNo, hpGe, hpSelf, hpg, hp1, p]
       · refine ⟨(hp, c, l, s, pack (st.val + 1)), ?_, ?_, ?_, ?_⟩
         · simp [hs0, hst1]
         · exact ⟨hc_lt, by omega, by omega⟩
@@ -1535,7 +1535,7 @@ theorem walk_escalation_chain_eq (g : types.PolicyGraph) (caller : Std.U8) :
   unfold supervision.walk_escalation_chain walkEscVerdict
   by_cases h0 : g.seat_count.val = 0
   · have heq : g.seat_count = 0#u8 := UScalar.eq_of_val_eq h0
-    simp [heq, h0, liftResult]
+    simp [heq, liftResult]
   · have hne : g.seat_count ≠ 0#u8 := fun h => h0 (UScalar.val_eq_of_eq h)
     simp only [hne, ↓reduceIte]
     by_cases hgt : g.seat_count.val > 64
@@ -1571,7 +1571,7 @@ theorem escalation_chain_eq (g : types.PolicyGraph) (caller : Std.U8) :
     have hact : ActiveSeat g caller.val := (checkCallerSpec_ok_iff g caller).mp hc
     have hidx : (UScalar.cast .Usize caller).val < (64#usize).val := by
       obtain ⟨_, hsc64, hcal_lt, _⟩ := hact
-      simp [U8.cast_Usize_val_eq]; omega
+      simp; omega
     simp only [liftResult, id_eq, bind_ok, try_branch_ok, lift_eq_ok, has_bit_eq]
     cases hguest : bitAt g.is_guest caller.val
     · simp only [Bool.false_eq_true, ↓reduceIte]
@@ -1627,7 +1627,7 @@ theorem is_label_byte_eq (b : Std.U8) :
       have h5 : b.val ≠ 46 := by omega
       have h6 : b.val ≠ 95 := by omega
       have h7 : b.val ≠ 45 := by omega
-      simp [ge_iff_le, UScalar.le_equiv, UScalar.eq_equiv, h1, h2, h3, h4, h5, h6, h7]
+      simp [ge_iff_le, UScalar.le_equiv, h1, h2, h3, h4, h5, h6, h7]
   · by_cases h3 : 48 ≤ b.val
     · by_cases h4 : b.val ≤ 57
       · simp [ge_iff_le, UScalar.le_equiv, h1, h3, h4]
@@ -1794,7 +1794,7 @@ theorem push_byte_eq (dst : types.RenderedGuide) (b : Std.U8) :
   · have hlt' : UScalar.cast .Usize dst.len < types.MAX_GUIDE_BYTES := by
       rw [UScalar.lt_equiv, U16.cast_Usize_val_eq, max_guide_bytes_val]; exact hlt
     have hidx : (UScalar.cast .Usize dst.len).val < (1024#usize).val := by
-      simp [U16.cast_Usize_val_eq]; exact hlt
+      simp; exact hlt
     have hadd : dst.len + 1#u16 = ok (pack (dst.len.val + 1)) := u16_add_one_eq dst.len (by omega)
     simp only [hlt', hlt, ↓reduceIte, array_update_ok dst.buf _ b hidx, hadd, bind_ok]
   · have hlt' : ¬ (UScalar.cast .Usize dst.len < types.MAX_GUIDE_BYTES) := by
@@ -1879,7 +1879,7 @@ theorem push_header_eq (dst : types.RenderedGuide) :
           pack_usize_val (by omega)]
       simp only [hge22, hfit, ↓reduceIte]
       rw [push_header_loop_eq dst.buf _ 0#usize (by rw [U16.cast_Usize_val_eq]; exact hfit) (by simp)]
-      simp [U16.cast_Usize_val_eq, hadd, hcast]
+      simp [hadd, hcast]
     · have hge22 : ¬ (pack (ty := .Usize) (1024 - dst.len.val) ≥ 22#usize) := by
         rw [ge_iff_le, UScalar.le_equiv, hsub_val]; simp; omega
       simp [hge22, hfit]
@@ -1961,7 +1961,7 @@ theorem push_prefix12_eq (dst : types.RenderedGuide) (src : Array Std.U8 12#usiz
           pack_usize_val (by omega)]
       simp only [hge12, hfit, ↓reduceIte]
       rw [push_prefix12_loop_eq dst.buf src _ 0#usize (by rw [U16.cast_Usize_val_eq]; exact hfit) (by simp)]
-      simp [U16.cast_Usize_val_eq, hadd, hcast]
+      simp [hadd, hcast]
     · have hge12 : ¬ (pack (ty := .Usize) (1024 - dst.len.val) ≥ 12#usize) := by
         rw [ge_iff_le, UScalar.le_equiv, hsub_val]; simp; omega
       simp [hge12, hfit]
@@ -2048,7 +2048,7 @@ theorem push_more_suffix_eq (dst : types.RenderedGuide) :
           pack_usize_val (by omega)]
       simp only [hge7, hfit, ↓reduceIte]
       rw [push_more_suffix_loop_eq dst.buf _ 0#usize (by rw [U16.cast_Usize_val_eq]; exact hfit) (by simp)]
-      simp [U16.cast_Usize_val_eq, hadd, hcast]
+      simp [hadd, hcast]
     · have hge7 : ¬ (pack (ty := .Usize) (1024 - dst.len.val) ≥ 7#usize) := by
         rw [ge_iff_le, UScalar.le_equiv, hsub_val]; simp; omega
       simp [hge7, hfit]
@@ -2145,7 +2145,7 @@ theorem push_label_eq (dst : types.RenderedGuide) (label : types.LabelBuf) :
         rw [push_label_loop_eq dst.buf label.bytes _ _ 0#usize
           (by rw [U8.cast_Usize_val_eq]; exact h64)
           (by rw [U16.cast_Usize_val_eq, U8.cast_Usize_val_eq]; exact hfit) (by simp)]
-        simp [U16.cast_Usize_val_eq, U8.cast_Usize_val_eq, hadd, hcast]
+        simp [hadd, hcast]
       · have hgeL : ¬ (pack (ty := .Usize) (1024 - dst.len.val) ≥ UScalar.cast .Usize label.len) := by
           rw [ge_iff_le, UScalar.le_equiv, hsub_val, U8.cast_Usize_val_eq]; omega
         simp [hgeL, hfit]
@@ -2220,14 +2220,14 @@ theorem push_peer_list_eq (dst : types.RenderedGuide)
     simp only [hgt', ↓reduceIte, bind_ok]
     rw [push_peer_list_loop_eq dst peerLabels _ 0#usize
       (by rw [U8.cast_Usize_val_eq, max_guide_peers_u8_val]) (by simp)]
-    simp [U8.cast_Usize_val_eq, max_guide_peers_u8_val, hmin]
+    simp [max_guide_peers_u8_val, hmin]
   · have hgt' : ¬ (count > types.MAX_GUIDE_PEERS_U8) := by
       rw [gt_iff_lt, UScalar.lt_equiv, max_guide_peers_u8_val]; exact hgt
     have hmin : min count.val 6 = count.val := by omega
     simp only [hgt', ↓reduceIte, bind_ok]
     rw [push_peer_list_loop_eq dst peerLabels _ 0#usize
       (by rw [U8.cast_Usize_val_eq]; omega) (by simp)]
-    simp [U8.cast_Usize_val_eq, hmin]
+    simp [hmin]
 
 theorem validate_render_inputs_eq (view : types.ProjectedView)
     (callerLabel escalationLabel : types.LabelBuf)
@@ -2253,13 +2253,13 @@ theorem validate_render_inputs_eq (view : types.ProjectedView)
         · simp only [Bool.false_eq_true, Bool.false_and, ↓reduceIte, validate_peer_labels_eq,
             validatePeerLabelsSpec, hpc6]
           cases peerLabelsOk peerLabels view.guide_peer_count.val 0 <;> simp [liftResult]
-        · simp only [Bool.true_and, ↓reduceIte, validate_label_eq]
+        · simp only [Bool.true_and, ↓reduceIte]
           cases hel : validateLabelBool escalationLabel
-          · simp [validateLabelSpec, hel, liftResult]
-          · simp only [validateLabelSpec, hel, ↓reduceIte, liftResult, id_eq, bind_ok,
+          · simp
+          · simp only [↓reduceIte, liftResult, id_eq, bind_ok,
               try_branch_ok, Bool.not_true, Bool.false_eq_true, validate_peer_labels_eq,
               validatePeerLabelsSpec, hpc6]
-            cases peerLabelsOk peerLabels view.guide_peer_count.val 0 <;> simp [liftResult]
+            cases peerLabelsOk peerLabels view.guide_peer_count.val 0 <;> simp
     · simp only [Bool.true_and, Bool.not_true, Bool.false_and, ↓reduceIte]
       cases hne0 : (view.guide_peer_count != 0#u8)
       · simp only [Bool.false_eq_true, Bool.false_or, ↓reduceIte]
@@ -2270,10 +2270,10 @@ theorem validate_render_inputs_eq (view : types.ProjectedView)
           · simp only [validateLabelSpec, hcl, ↓reduceIte, liftResult, id_eq, bind_ok,
               try_branch_ok, Bool.not_true, Bool.false_eq_true]
             cases hgw : (view.gateway != types.NO_SEAT)
-            · simp [liftResult]
-            · simp only [Bool.true_and, ↓reduceIte, validate_label_eq]
+            · simp
+            · simp only [Bool.true_and, ↓reduceIte]
               cases hel : validateLabelBool escalationLabel <;>
-                simp [validateLabelSpec, hel, liftResult]
+                simp
         · simp [liftResult]
       · simp [liftResult]
 
