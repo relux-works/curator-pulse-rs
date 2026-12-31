@@ -692,23 +692,16 @@ fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
 
     let meta = load_generation_meta(store_dir, &current)?;
     let gen_ledger_opt = load_generation_revocations_opt(store_dir, &current)?;
-    let live_ledger_opt = load_revocation_ledger(store_dir)?;
+    let live = load_revocation_ledger_required(store_dir)?;
 
-    let mut effective_ledger = match (live_ledger_opt, gen_ledger_opt) {
-        (Some(live), Some(gen_l)) if gen_l.revocation_epoch > live.revocation_epoch => {
+    let mut effective_ledger = match gen_ledger_opt {
+        Some(gen_l) if gen_l.revocation_epoch > live.revocation_epoch => {
             let bytes = serde_json::to_vec_pretty(&gen_l)
                 .map_err(|_| AppError::AtomicPublishFailed)?;
             store_dir.write_file_atomic("revocations.json", &bytes, 0o600)?;
             gen_l
         }
-        (Some(live), _) => live,
-        (None, Some(gen_l)) => {
-            let bytes = serde_json::to_vec_pretty(&gen_l)
-                .map_err(|_| AppError::AtomicPublishFailed)?;
-            store_dir.write_file_atomic("revocations.json", &bytes, 0o600)?;
-            gen_l
-        }
-        (None, None) => return Err(AppError::InputCustody),
+        _ => live,
     };
 
     let mut revoked_set: BTreeSet<String> = effective_ledger.revoked_seats.iter().cloned().collect();
@@ -749,6 +742,9 @@ fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
             let file_name = format!("{}.json", rec.id);
             let raw = seats_dir.read_file_bounded(&file_name, MAX_POLICY_FILE_BYTES, true)?;
             let base_view = parse_and_verify_view_bytes(&raw)?;
+            if base_view.caller.seat != rec.id {
+                return Err(AppError::PrincipalMismatch);
+            }
             let filtered = filter_live_revocations_into_view(
                 base_view,
                 &revoked_set,
@@ -1089,6 +1085,9 @@ pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, Ap
         let file_name = format!("{}.json", rec.id);
         let raw = seats_dir.read_file_bounded(&file_name, MAX_POLICY_FILE_BYTES, true)?;
         let base_view = parse_and_verify_view_bytes(&raw)?;
+        if base_view.caller.seat != rec.id {
+            return Err(AppError::PrincipalMismatch);
+        }
         let filtered = filter_live_revocations_into_view(
             base_view,
             &revoked_set,

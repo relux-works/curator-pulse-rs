@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pulse_cli::compiler::{
     authorize_delivery_for_peer, build_compiled_policy, compile_store, load_and_verify_view,
-    load_seat_from_store, revoke_seat,
+    load_seat_from_store, reconcile_store, revoke_seat,
 };
 use pulse_cli::custody::read_regular_file_anchored;
 use pulse_cli::error::AppError;
@@ -748,7 +748,7 @@ fn appsec_pentest_remediation_regressions() -> Result<(), Box<dyn std::error::Er
     );
     assert!(!store_path.join("principals/seat-ghost-typo").exists());
 
-    // 9. load_seat_from_store detects seat file swap -> PrincipalMismatch
+    // 9. load_seat_from_store and reconcile_store detect seat file swap -> PrincipalMismatch
     let peer = VerifiedPeerUid::from_current_process()?;
     let gen_alpha = store_path.join("generations/gen-00000001/seats/seat-alpha.json");
     let gen_root = store_path.join("generations/gen-00000001/seats/seat-root.json");
@@ -758,16 +758,46 @@ fn appsec_pentest_remediation_regressions() -> Result<(), Box<dyn std::error::Er
         load_seat_from_store(&store_path, peer).err(),
         Some(AppError::PrincipalMismatch)
     );
+    assert_eq!(
+        reconcile_store(&store_path).err(),
+        Some(AppError::PrincipalMismatch)
+    );
     write_mode(&gen_alpha, &saved_alpha, 0o600)?;
     assert!(load_seat_from_store(&store_path, peer).is_ok());
 
-    // 10. Deleting revocations.json from an active store fails closed
+    // 10. Deleting revocations.json from an active store fails closed across ALL entrypoints
+    // (never resurrecting stale generation revocations or dropping dynamic revocations)
+    revoke_seat(&store_path, "seat-gw")?;
+    let guest_view_after = load_and_verify_view(&store_path.join("principals/seat-guest/view.json"))?;
+    assert!(guest_view_after.gateway.is_none());
+
     let rev_path = store_path.join("revocations.json");
     let saved_rev = fs::read(&rev_path)?;
     fs::remove_file(&rev_path)?;
     assert_eq!(
         load_seat_from_store(&store_path, peer).err(),
         Some(AppError::InputCustody)
+    );
+    assert_eq!(
+        reconcile_store(&store_path).err(),
+        Some(AppError::InputCustody)
+    );
+    assert_eq!(
+        revoke_seat(&store_path, "seat-guest").err(),
+        Some(AppError::InputCustody)
+    );
+    let mut pol_gen2 = policy.clone();
+    pol_gen2.policy_generation = 2;
+    let pol2_path = scratch.path().join("pol-gen2.toml");
+    write_mode(&pol2_path, toml::to_string(&pol_gen2)?.as_bytes(), 0o600)?;
+    assert_eq!(
+        compile_store(&topo_path, &pol2_path, &store_path).err(),
+        Some(AppError::InputCustody)
+    );
+    assert!(!rev_path.exists());
+    assert_eq!(
+        load_and_verify_view(&store_path.join("principals/seat-gw/view.json")).err(),
+        Some(AppError::Revoked)
     );
     let dec = authorize_delivery_for_peer(&store_path, peer, "seat-root", "req-missing-rev");
     assert!(!dec.permitted);
@@ -776,11 +806,6 @@ fn appsec_pentest_remediation_regressions() -> Result<(), Box<dyn std::error::Er
         Some(DeliveryRefusalCode::PolicyUnavailable)
     );
     write_mode(&rev_path, &saved_rev, 0o600)?;
-
-    // 11. Revoking seat-gw scrubs guest view immediately even for static --view reads
-    revoke_seat(&store_path, "seat-gw")?;
-    let guest_view_after = load_and_verify_view(&store_path.join("principals/seat-guest/view.json"))?;
-    assert!(guest_view_after.gateway.is_none());
 
     Ok(())
 }
