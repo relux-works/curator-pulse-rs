@@ -535,7 +535,6 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
           simp [h1', h1]
       rw [hsup_eq, bind_ok]
       simp only [bit_of_eq, bind_ok, collect_guide_peers_eq]
-      dsimp only
       rcases hcp : collectPeersSpec
           ((effectiveObserveRaw g caller &&& ~~~bitOfMask caller.val) &&&
             ~~~bitOfMask (if raw_sup.val < g.seat_count.val ∧ raw_sup ≠ caller ∧
@@ -580,7 +579,6 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
       rw [hgw_eq, bind_ok]
       dsimp only
       rw [bind_ok]
-      dsimp only
       rw [collect_guide_peers_eq, bind_ok]
       rcases hcp : collectPeersSpec 0#u64 (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0 with ⟨gp, vc, gc⟩
       rfl
@@ -639,7 +637,7 @@ theorem check_supervisor_bounds_loop_eq (seat_count : Std.U8) (supervisors : Arr
               simp only [hge', hge, ↓reduceIte]
               by_cases hself : sup.val = idx.val
               · have hself' : sup = UScalar.cast .U8 idx := UScalar.eq_of_val_eq (by rw [hseat_val]; exact hself)
-                simp only [hself', hself, ↓reduceIte]
+                simp only [hself', hseat_val, ↓reduceIte]
               · have hself' : sup ≠ UScalar.cast .U8 idx := fun h => hself (by rw [← hseat_val]; exact UScalar.val_eq_of_eq h)
                 simp [hself', hself]
         refine ⟨(ec', pack (idx.val + 1)), ?_, ?_, ?_, ?_⟩
@@ -801,6 +799,7 @@ theorem walk_to_root_eq (seat_count : Std.U8) (supervisors : Array Std.U8 64#usi
         have h0u8 : (0#u8).val = 0 := rfl
         rw [h0u8]
         rcases walkToRootSpec seat_count.val supervisors start 0#u8 0#u8 0 with ⟨status, depth⟩
+        dsimp only
         split_ifs <;> simp [liftResult]
 
 private def verdictToCore {α : Type} : Verdict α → core.result.Result α types.CoreError
@@ -1508,6 +1507,7 @@ theorem walk_escalation_chain_eq (g : types.PolicyGraph) (caller : Std.U8) :
         have h0u8 : (0#u8).val = 0 := rfl
         rw [h0u8]
         rcases walkEscSpec g (Array.repeat 64#usize types.NO_SEAT) caller 0#u8 0#u8 0 with ⟨hops1, len, status⟩
+        dsimp only
         split_ifs <;> simp [liftResult]
 
 theorem escalation_chain_eq (g : types.PolicyGraph) (caller : Std.U8) :
@@ -1551,7 +1551,6 @@ theorem escalation_chain_eq (g : types.PolicyGraph) (caller : Std.U8) :
                 · simp only [↓reduceIte]
                   rw [array_update_ok _ 0#usize caller (by simp), bind_ok,
                     array_update_ok _ 1#usize gw (by simp), bind_ok]
-                  rfl
             · simp
         · have heqc : gw = caller := Classical.not_not.mp h2
           simp [heqc]
