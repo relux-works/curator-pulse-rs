@@ -402,6 +402,27 @@ impl DirHandle {
         Ok(owned)
     }
 
+    #[allow(unsafe_code)]
+    pub fn lock_shared_if_exists(&self, lock_name: &str) -> Result<Option<OwnedFd>, AppError> {
+        let comp = validate_single_component(lock_name)?;
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+        let fd = unsafe { libc::openat(self.fd.as_raw_fd(), comp.as_ptr(), flags) };
+        if fd < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ENOENT) {
+                return Ok(None);
+            }
+            return Err(AppError::InputCustody);
+        }
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        let st = fstat_fd(owned.as_raw_fd())?;
+        check_reg_stat(&st, true, true)?;
+        if unsafe { libc::flock(owned.as_raw_fd(), libc::LOCK_SH) } != 0 {
+            return Err(AppError::InputCustody);
+        }
+        Ok(Some(owned))
+    }
+
     pub fn exists_entry(&self, name: &str) -> Result<bool, AppError> {
         let comp = validate_single_component(name)?;
         Ok(fstatat_nofollow_opt(self.fd.as_raw_fd(), &comp)?.is_some())

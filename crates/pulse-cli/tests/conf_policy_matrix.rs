@@ -1398,6 +1398,248 @@ fn cp_pol_post_commit_pre_revocations_crash_consistent_snapshot()
     Ok(())
 }
 
+#[test]
+fn cp_pol_missing_current_preserves_existing_history_and_fails_closed()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scratch = ScratchDir::new("miss_cur")?;
+    let peer = VerifiedPeerUid::from_current_process()?;
+    let my_uid = peer.as_raw();
+
+    let topo = TopologyExport {
+        schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
+        generation: 1,
+        seats: vec![
+            TopologySeat {
+                id: "seat-root".to_string(),
+                supervisor: None,
+                class: SeatClass::Operator,
+            },
+            TopologySeat {
+                id: "seat-alpha".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Worker,
+            },
+        ],
+    };
+    let pol1 = PulsePolicy {
+        schema: SCHEMA_PULSE_POLICY.to_string(),
+        policy_generation: 1,
+        revoked: vec![],
+        contours: BTreeMap::new(),
+        domains: BTreeMap::new(),
+        tools: BTreeMap::new(),
+        grants: vec![GrantEntry {
+            from: "seat-alpha".to_string(),
+            to: "seat-root".to_string(),
+            observe: true,
+            message: true,
+        }],
+        gateways: vec![],
+        principals: vec![
+            PrincipalBinding {
+                uid: my_uid.wrapping_add(1),
+                seat: "seat-root".to_string(),
+                execution_class: ExecutionClass::Owner,
+            },
+            PrincipalBinding {
+                uid: my_uid,
+                seat: "seat-alpha".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+        ],
+    };
+    let mut pol2 = pol1.clone();
+    pol2.policy_generation = 2;
+
+    let topo_path = scratch.path().join("topo.json");
+    let pol1_path = scratch.path().join("pol1.toml");
+    let pol2_path = scratch.path().join("pol2.toml");
+    let store_path = scratch.path().join("store");
+    write_mode(&topo_path, &serde_json::to_vec_pretty(&topo)?, 0o600)?;
+    write_mode(&pol1_path, toml::to_string_pretty(&pol1)?.as_bytes(), 0o600)?;
+    write_mode(&pol2_path, toml::to_string_pretty(&pol2)?.as_bytes(), 0o600)?;
+
+    compile_store(&topo_path, &pol1_path, &store_path)?;
+    revoke_seat(&store_path, "seat-alpha")?;
+
+    // Delete current.json and leave an uncommitted tmp file: reconciliation MUST clean only
+    // the tmp file, preserve revocations.json + gen-00000001 intact, and fail closed.
+    let saved_rev = fs::read(store_path.join("revocations.json"))?;
+    write_mode(
+        &store_path.join(".current.json.tmp.4242.0"),
+        b"partial",
+        0o600,
+    )?;
+    fs::remove_file(store_path.join("current.json"))?;
+
+    assert_eq!(reconcile_store(&store_path).err(), Some(AppError::InputCustody));
+    assert_eq!(
+        compile_store(&topo_path, &pol2_path, &store_path).err(),
+        Some(AppError::InputCustody)
+    );
+    assert_eq!(
+        load_seat_from_store(&store_path, peer).err(),
+        Some(AppError::InputCustody)
+    );
+    let dec = authorize_delivery_for_peer(&store_path, peer, "seat-root", "req-no-cur");
+    assert!(!dec.permitted);
+    assert_eq!(dec.refusal_code, Some(DeliveryRefusalCode::PolicyUnavailable));
+
+    // Existing history & revocations MUST NOT have been wiped
+    assert!(!store_path.join(".current.json.tmp.4242.0").exists());
+    assert_eq!(fs::read(store_path.join("revocations.json"))?, saved_rev);
+    assert!(store_path.join("generations/gen-00000001/meta.json").is_file());
+    assert_eq!(
+        load_and_verify_view(&store_path.join("principals/seat-alpha/view.json")).err(),
+        Some(AppError::Revoked)
+    );
+
+    Ok(())
+}
+
+#[test]
+fn cp_pol_concurrent_publication_reader_snapshot_consistency()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let scratch = ScratchDir::new("conc_pub")?;
+    let peer = VerifiedPeerUid::from_current_process()?;
+    let my_uid = peer.as_raw();
+
+    let topo = TopologyExport {
+        schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
+        generation: 1,
+        seats: vec![
+            TopologySeat {
+                id: "seat-root".to_string(),
+                supervisor: None,
+                class: SeatClass::Operator,
+            },
+            TopologySeat {
+                id: "seat-alpha".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Worker,
+            },
+            TopologySeat {
+                id: "seat-beta".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Worker,
+            },
+        ],
+    };
+    let make_pol = |policy_gen: u64, beta_revoked: bool| PulsePolicy {
+        schema: SCHEMA_PULSE_POLICY.to_string(),
+        policy_generation: policy_gen,
+        revoked: if beta_revoked {
+            vec!["seat-beta".to_string()]
+        } else {
+            vec![]
+        },
+        contours: BTreeMap::new(),
+        domains: BTreeMap::new(),
+        tools: BTreeMap::new(),
+        grants: vec![
+            GrantEntry {
+                from: "seat-alpha".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-alpha".to_string(),
+                to: "seat-beta".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-beta".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+        ],
+        gateways: vec![],
+        principals: vec![
+            PrincipalBinding {
+                uid: my_uid.wrapping_add(1),
+                seat: "seat-root".to_string(),
+                execution_class: ExecutionClass::Owner,
+            },
+            PrincipalBinding {
+                uid: my_uid,
+                seat: "seat-alpha".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+            PrincipalBinding {
+                uid: my_uid.wrapping_add(2),
+                seat: "seat-beta".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+        ],
+    };
+
+    let topo_path = scratch.path().join("topo.json");
+    let store_path = scratch.path().join("store");
+    write_mode(&topo_path, &serde_json::to_vec_pretty(&topo)?, 0o600)?;
+
+    let mut pol_paths = Vec::new();
+    for policy_gen in 1u64..=8 {
+        let p = scratch.path().join(format!("pol-{policy_gen}.toml"));
+        let beta_rev = policy_gen.is_multiple_of(2);
+        write_mode(
+            &p,
+            toml::to_string_pretty(&make_pol(policy_gen, beta_rev))?.as_bytes(),
+            0o600,
+        )?;
+        pol_paths.push(p);
+    }
+    compile_store(&topo_path, &pol_paths[0], &store_path)?;
+
+    let done = Arc::new(AtomicBool::new(false));
+    let reader_done = Arc::clone(&done);
+    let reader_store = store_path.clone();
+    let reader = std::thread::spawn(move || -> Result<usize, String> {
+        let mut checks = 0usize;
+        while !reader_done.load(Ordering::Acquire) || checks < 20 {
+            let dec = authorize_delivery_for_peer(&reader_store, peer, "seat-beta", "req-conc");
+            if dec.bound_generation == 0 {
+                return Err(format!("unexpected unavailable decision: {dec:?}"));
+            }
+            let expected_revoked = dec.bound_generation.is_multiple_of(2);
+            if expected_revoked {
+                if dec.permitted || dec.refusal_code != Some(DeliveryRefusalCode::AccessDenied) {
+                    return Err(format!(
+                        "inconsistent revoked snapshot at gen {}: {dec:?}",
+                        dec.bound_generation
+                    ));
+                }
+            } else if !dec.permitted || dec.refusal_code.is_some() {
+                return Err(format!(
+                    "inconsistent active snapshot at gen {}: {dec:?}",
+                    dec.bound_generation
+                ));
+            }
+            let view = load_seat_from_store(&reader_store, peer)
+                .map_err(|e| format!("load_seat_from_store failed during concurrent publish: {e:?}"))?;
+            if view.caller.seat != "seat-alpha" {
+                return Err("wrong caller seat".to_string());
+            }
+            checks += 1;
+        }
+        Ok(checks)
+    });
+
+    for p in &pol_paths[1..] {
+        compile_store(&topo_path, p, &store_path)?;
+    }
+    done.store(true, Ordering::Release);
+    let checks = reader.join().map_err(|_| "reader thread panicked")??;
+    assert!(checks >= 20);
+
+    Ok(())
+}
+
 proptest! {
     #[test]
     fn prop_hidden_graph_noninterference_and_bounds(

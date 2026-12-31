@@ -636,16 +636,12 @@ fn sweep_uncommitted_artifacts(
             let _ = store_dir.unlink_file_if_exists(&entry);
         }
     }
-    if committed_gen.is_none() {
-        let _ = store_dir.unlink_file_if_exists("revocations.json");
-    }
     if store_dir.exists_entry("generations")?
         && let Ok(gens_dir) = store_dir.open_subdir("generations", true)
     {
         for entry in gens_dir.list_entry_names()? {
             let is_tmp = entry.contains(".tmp.");
             let is_orphaned_future_gen = match (committed_gen, parse_generation_dir_num(&entry)) {
-                (None, Some(_)) => true,
                 (Some(active), Some(n)) => n > active,
                 _ => false,
             };
@@ -662,8 +658,38 @@ fn sweep_uncommitted_artifacts(
     Ok(())
 }
 
+fn has_finalized_store_history(store_dir: &DirHandle) -> Result<bool, AppError> {
+    if store_dir.exists_entry("revocations.json")? {
+        return Ok(true);
+    }
+    if store_dir.exists_entry("generations")?
+        && let Ok(gens_dir) = store_dir.open_subdir("generations", true)
+    {
+        for entry in gens_dir.list_entry_names()? {
+            if !entry.contains(".tmp.") && parse_generation_dir_num(&entry).is_some() {
+                return Ok(true);
+            }
+        }
+    }
+    if store_dir.exists_entry("principals")?
+        && let Ok(principals_dir) = store_dir.open_subdir("principals", false)
+    {
+        for entry in principals_dir.list_entry_names()? {
+            if principals_dir.is_subdir_entry(&entry).unwrap_or(false)
+                && let Ok(seat_dir) = principals_dir.open_subdir(&entry, false)
+                && seat_dir.exists_entry("view.json")?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
     let Some(current) = load_store_current(store_dir)? else {
+        // Sweep ONLY positively identified uncommitted `.tmp.*` artifacts.
+        // Never delete `revocations.json` or finalized `gen-*` history when `current.json` is absent.
         sweep_uncommitted_artifacts(store_dir, None)?;
         if store_dir.exists_entry("principals")?
             && let Ok(principals_dir) = store_dir.open_subdir("principals", false)
@@ -683,6 +709,9 @@ fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
             }
         }
         store_dir.sync_dir()?;
+        if has_finalized_store_history(store_dir)? {
+            return Err(AppError::InputCustody);
+        }
         return Ok(());
     };
 
@@ -1346,11 +1375,20 @@ pub fn load_seat_from_store(
     peer: VerifiedPeerUid,
 ) -> Result<DirectoryView, AppError> {
     let store_dir = DirHandle::open_existing(store_path, true)?;
+    let _shared_lock = store_dir.lock_shared_if_exists(".store.lock")?;
     let Some(current) = load_store_current(&store_dir)? else {
         return Err(AppError::InputCustody);
     };
     let ledger = load_effective_revocation_ledger(&store_dir, &current)?;
     let meta = load_generation_meta(&store_dir, &current)?;
+    let Some(recheck) = load_store_current(&store_dir)? else {
+        return Err(AppError::InputCustody);
+    };
+    if recheck.active_generation != current.active_generation
+        || recheck.generation_dir != current.generation_dir
+    {
+        return Err(AppError::ViewInvalid);
+    }
 
     let matches: Vec<&PrincipalBinding> = meta
         .principals
@@ -1562,6 +1600,16 @@ pub fn authorize_delivery_for_peer(
             DeliveryRefusalCode::PolicyUnavailable,
         );
     };
+    let Ok(_shared_lock) = store_dir.lock_shared_if_exists(".store.lock") else {
+        return deny_delivery(
+            None,
+            target,
+            request_id,
+            0,
+            0,
+            DeliveryRefusalCode::PolicyUnavailable,
+        );
+    };
     let Ok(Some(current)) = load_store_current(&store_dir) else {
         return deny_delivery(
             None,
@@ -1593,6 +1641,28 @@ pub fn authorize_delivery_for_peer(
             DeliveryRefusalCode::PolicyUnavailable,
         );
     };
+    let Ok(Some(recheck)) = load_store_current(&store_dir) else {
+        return deny_delivery(
+            None,
+            target,
+            request_id,
+            current.active_generation,
+            rev_epoch,
+            DeliveryRefusalCode::PolicyUnavailable,
+        );
+    };
+    if recheck.active_generation != current.active_generation
+        || recheck.generation_dir != current.generation_dir
+    {
+        return deny_delivery(
+            None,
+            target,
+            request_id,
+            current.active_generation,
+            rev_epoch,
+            DeliveryRefusalCode::PolicyUnavailable,
+        );
+    }
     let Ok((mut graph, seat_index)) = rebuild_graph_from_meta(&meta) else {
         return deny_delivery(
             None,
