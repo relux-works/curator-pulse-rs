@@ -71,31 +71,40 @@ fn rusage_snapshot(who: libc::c_int) -> libc::rusage {
     usage
 }
 
-fn rusage_children_tuple(
-    u: &libc::rusage,
-) -> (
-    libc::time_t,
-    libc::suseconds_t,
-    libc::time_t,
-    libc::suseconds_t,
-    libc::c_long,
-) {
-    (
-        u.ru_utime.tv_sec,
-        u.ru_utime.tv_usec,
-        u.ru_stime.tv_sec,
-        u.ru_stime.tv_usec,
-        u.ru_maxrss,
-    )
+#[derive(PartialEq, Eq)]
+struct ChildrenRusage {
+    utime_sec: libc::time_t,
+    utime_usec: libc::suseconds_t,
+    stime_sec: libc::time_t,
+    stime_usec: libc::suseconds_t,
+    maxrss: libc::c_long,
+}
+
+struct ChildRun {
+    elapsed: Duration,
+    code: i32,
+    peak_rss_bytes: u64,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn rusage_children_snapshot(u: &libc::rusage) -> ChildrenRusage {
+    ChildrenRusage {
+        utime_sec: u.ru_utime.tv_sec,
+        utime_usec: u.ru_utime.tv_usec,
+        stime_sec: u.ru_stime.tv_sec,
+        stime_usec: u.ru_stime.tv_usec,
+        maxrss: u.ru_maxrss,
+    }
 }
 
 /// Spawn `bin` with `args`, drain stdout/stderr, reap via `wait4(2)`, and
-/// return `(elapsed, exit_code, child_peak_rss_bytes, stdout, stderr)`.
+/// return elapsed wall time, exit code, child peak RSS, stdout, and stderr.
 fn run_cli_with_wait4(
     bin: &Path,
     args: &[&OsStr],
     clear_env: bool,
-) -> Result<(Duration, i32, u64, Vec<u8>, Vec<u8>), Box<dyn std::error::Error>> {
+) -> Result<ChildRun, Box<dyn std::error::Error>> {
     let mut cmd = Command::new(bin);
     if clear_env {
         cmd.env_clear();
@@ -137,7 +146,13 @@ fn run_cli_with_wait4(
         -1
     };
     let rss = rusage_rss_bytes(&usage);
-    Ok((elapsed, code, rss, stdout_buf, stderr_buf))
+    Ok(ChildRun {
+        elapsed,
+        code,
+        peak_rss_bytes: rss,
+        stdout: stdout_buf,
+        stderr: stderr_buf,
+    })
 }
 
 /// Count peers actually rendered in the `Peers` line of a rendered guide block
@@ -292,7 +307,7 @@ fn run_bench() -> Result<bool, Box<dyn std::error::Error>> {
     let projection_64_p95_ms = percentile_95_ms(&mut proj_samples);
 
     // 2. Incremental Host guide load + verify + render + empirical zero-subprocess rusage delta
-    let children_before = rusage_children_tuple(&rusage_snapshot(libc::RUSAGE_CHILDREN));
+    let children_before = rusage_children_snapshot(&rusage_snapshot(libc::RUSAGE_CHILDREN));
     let mut guide_samples = Vec::with_capacity(200);
     let mut expected_guide_block = String::new();
     for _ in 0..200 {
@@ -306,7 +321,7 @@ fn run_bench() -> Result<bool, Box<dyn std::error::Error>> {
         }
         guide_samples.push(t0.elapsed());
     }
-    let children_after = rusage_children_tuple(&rusage_snapshot(libc::RUSAGE_CHILDREN));
+    let children_after = rusage_children_snapshot(&rusage_snapshot(libc::RUSAGE_CHILDREN));
     let guide_inproc_child_rusage_delta_zero = children_before == children_after;
     let guide_load_verify_p95_ms = percentile_95_ms(&mut guide_samples);
 
@@ -319,12 +334,12 @@ fn run_bench() -> Result<bool, Box<dyn std::error::Error>> {
         view_path.as_os_str(),
     ];
     for _ in 0..30 {
-        let (elapsed, code, rss, _out, _err) = run_cli_with_wait4(&bin, &whoami_args, false)?;
-        if code != 0 {
+        let run = run_cli_with_wait4(&bin, &whoami_args, false)?;
+        if run.code != 0 {
             return Err("cold CLI benchmark invocation failed".into());
         }
-        cli_peak_rss_bytes = cli_peak_rss_bytes.max(rss);
-        cli_samples.push(elapsed);
+        cli_peak_rss_bytes = cli_peak_rss_bytes.max(run.peak_rss_bytes);
+        cli_samples.push(run.elapsed);
     }
     let cold_cli_p95_ms = percentile_95_ms(&mut cli_samples);
 
@@ -334,10 +349,11 @@ fn run_bench() -> Result<bool, Box<dyn std::error::Error>> {
         OsStr::new("--view"),
         view_path.as_os_str(),
     ];
-    let (_g_dur, g_code, g_rss, g_out, g_err) = run_cli_with_wait4(&bin, &guide_args, true)?;
-    cli_peak_rss_bytes = cli_peak_rss_bytes.max(g_rss);
-    let guide_empty_path_verified =
-        g_code == 0 && g_err.is_empty() && g_out == expected_guide_block.as_bytes();
+    let g_run = run_cli_with_wait4(&bin, &guide_args, true)?;
+    cli_peak_rss_bytes = cli_peak_rss_bytes.max(g_run.peak_rss_bytes);
+    let guide_empty_path_verified = g_run.code == 0
+        && g_run.stderr.is_empty()
+        && g_run.stdout == expected_guide_block.as_bytes();
 
     let guide_sock_args = [
         OsStr::new("guide"),
@@ -347,10 +363,9 @@ fn run_bench() -> Result<bool, Box<dyn std::error::Error>> {
         OsStr::new("--host-sock"),
         OsStr::new("/nonexistent"),
     ];
-    let (_gs_dur, gs_code, _gs_rss, gs_out, gs_err) =
-        run_cli_with_wait4(&bin, &guide_sock_args, true)?;
+    let gs_run = run_cli_with_wait4(&bin, &guide_sock_args, true)?;
     let guide_socket_flag_refused =
-        gs_code == 2 && gs_out.is_empty() && gs_err == b"ERR usage\n";
+        gs_run.code == 2 && gs_run.stdout.is_empty() && gs_run.stderr == b"ERR usage\n";
 
     // 4. Stalled local UDS advisory readiness 25 ms monotonic deadline
     let slow_sock = scratch.join("sl.s");
@@ -377,6 +392,7 @@ fn run_bench() -> Result<bool, Box<dyn std::error::Error>> {
         && cold_cli_p95_ms <= BUDGET_COLD_CLI_MS
         && projection_64_p95_ms <= BUDGET_PROJ_64_MS
         && max_guide_bytes <= MAX_GUIDE_BYTES
+        && max_rendered_guide_peers > 0
         && max_rendered_guide_peers <= MAX_GUIDE_PEERS
         && cli_peak_rss_bytes > 0
         && cli_peak_rss_bytes <= MAX_RSS_BYTES
