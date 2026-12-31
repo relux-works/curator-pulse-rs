@@ -538,15 +538,14 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
       let supVal := if raw_sup.val < g.seat_count.val ∧ raw_sup ≠ caller ∧
         bitAt (effectiveObserveRaw g caller) raw_sup.val = true then raw_sup else types.NO_SEAT
       let peerVal := (effectiveObserveRaw g caller &&& ~~~bitOfMask caller.val) &&& ~~~bitOfMask supVal.val
-      change (do
-        let (guide_peers, visible_peer_count, guide_peer_count) ← visibility.collect_guide_peers peerVal
-        ok (core.result.Result.Ok (E := types.CoreError)
-          ({ caller := caller, caller_is_guest := false, supervisor := supVal, gateway := types.NO_SEAT,
-            visible_mask := effectiveObserveRaw g caller, peer_mask := peerVal,
-            messageable_mask := effectiveMessageRaw g caller,
-            visible_peer_count := visible_peer_count,
-            peers_truncated := decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8),
-            guide_peers := guide_peers, guide_peer_count := guide_peer_count } : types.ProjectedView))) = _
+      change
+        Std.bind (visibility.collect_guide_peers peerVal)
+          (fun (guide_peers, visible_peer_count, guide_peer_count) =>
+            ok (core.result.Result.Ok (E := types.CoreError)
+              (types.ProjectedView.mk caller false supVal types.NO_SEAT
+                (effectiveObserveRaw g caller) peerVal (effectiveMessageRaw g caller)
+                visible_peer_count (decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8))
+                guide_peers guide_peer_count))) = _
       rw [collect_guide_peers_eq, bind_ok]
       rcases hcp : collectPeersSpec peerVal (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0 with ⟨gp, vc, gc⟩
       rfl
@@ -588,26 +587,25 @@ theorem project_view_eq (g : types.PolicyGraph) (caller : Std.U8) :
       let gwVal := if gw.val < g.seat_count.val ∧ gw ≠ caller ∧ bitAt g.is_gateway gw.val = true ∧
         bitAt g.revoked_mask gw.val = false ∧ bitAt (effectiveObserveRaw g caller) gw.val = true
         then gw else types.NO_SEAT
-      change (do
-        let (supervisor, gateway, peer_mask) ← ok (types.NO_SEAT, gwVal, 0#u64)
-        let (guide_peers, visible_peer_count, guide_peer_count) ← visibility.collect_guide_peers peer_mask
-        ok (core.result.Result.Ok (E := types.CoreError)
-          ({ caller := caller, caller_is_guest := true, supervisor := supervisor, gateway := gateway,
-            visible_mask := effectiveObserveRaw g caller, peer_mask := peer_mask,
-            messageable_mask := effectiveMessageRaw g caller,
-            visible_peer_count := visible_peer_count,
-            peers_truncated := decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8),
-            guide_peers := guide_peers, guide_peer_count := guide_peer_count } : types.ProjectedView))) = _
+      change
+        Std.bind (ok (types.NO_SEAT, gwVal, 0#u64))
+          (fun (supervisor, gateway, peer_mask) =>
+            Std.bind (visibility.collect_guide_peers peer_mask)
+              (fun (guide_peers, visible_peer_count, guide_peer_count) =>
+                ok (core.result.Result.Ok (E := types.CoreError)
+                  (types.ProjectedView.mk caller true supervisor gateway
+                    (effectiveObserveRaw g caller) peer_mask (effectiveMessageRaw g caller)
+                    visible_peer_count (decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8))
+                    guide_peers guide_peer_count)))) = _
       rw [bind_ok]
-      change (do
-        let (guide_peers, visible_peer_count, guide_peer_count) ← visibility.collect_guide_peers 0#u64
-        ok (core.result.Result.Ok (E := types.CoreError)
-          ({ caller := caller, caller_is_guest := true, supervisor := types.NO_SEAT, gateway := gwVal,
-            visible_mask := effectiveObserveRaw g caller, peer_mask := 0#u64,
-            messageable_mask := effectiveMessageRaw g caller,
-            visible_peer_count := visible_peer_count,
-            peers_truncated := decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8),
-            guide_peers := guide_peers, guide_peer_count := guide_peer_count } : types.ProjectedView))) = _
+      change
+        Std.bind (visibility.collect_guide_peers 0#u64)
+          (fun (guide_peers, visible_peer_count, guide_peer_count) =>
+            ok (core.result.Result.Ok (E := types.CoreError)
+              (types.ProjectedView.mk caller true types.NO_SEAT gwVal
+                (effectiveObserveRaw g caller) 0#u64 (effectiveMessageRaw g caller)
+                visible_peer_count (decide (visible_peer_count > types.MAX_GUIDE_PEERS_U8))
+                guide_peers guide_peer_count))) = _
       rw [collect_guide_peers_eq, bind_ok]
       rcases hcp : collectPeersSpec 0#u64 (Array.repeat 6#usize types.NO_SEAT) 0#u8 0#u8 0 with ⟨gp, vc, gc⟩
       rfl
