@@ -2,7 +2,7 @@
 
 <!-- spec-sync: key=CONF-003 type=conformance state=accepted rev_no=2 rev_id=rev_ru2kv53xwofl5ux2np7qfm5phm -->
 
-> **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r2` (`rev_ru2kv53xwofl5ux2np7qfm5phm`)
+> **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Revision:** `r2` (`rev_ru2kv53xwofl5ux2np7qfm5phm`)
 > **Grounded On:** [SPEC-003](./SPEC-003.md)
 
 ## 1. Abstract, Scope & Non-Goals

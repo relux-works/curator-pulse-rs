@@ -1,5 +1,5 @@
 {
-  "board_seq": 118,
+  "board_seq": 121,
   "edges": [
     {
       "kind": "supports",
@@ -197,8 +197,8 @@
       "entity_id": "ent_kb5vdr4u5gpc3dhueyzihkw5yq",
       "file": "specs/SPEC-003.md",
       "key": "SPEC-003",
-      "rev_id": "rev_3o3ptjmuooyos5v3beqm2oyx3m",
-      "rev_no": 3,
+      "rev_id": "rev_u5xdkzpea7cka75ow7vvk7was4",
+      "rev_no": 4,
       "state": "accepted",
       "support_state": "supported",
       "title": "SPEC-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 Integration, Guide & CLI",
@@ -212,7 +212,7 @@
       "rev_id": "rev_3z3kgozele67ua367xawdim7zy",
       "rev_no": 2,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets",
       "type": "spec"
     },
@@ -248,7 +248,7 @@
       "rev_id": "rev_ru2kv53xwofl5ux2np7qfm5phm",
       "rev_no": 2,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "CONF-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 & CLI Conformance Suite",
       "type": "conformance"
     },
@@ -260,7 +260,7 @@
       "rev_id": "rev_uoagwwdlskakyshz37invmf74e",
       "rev_no": 2,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite",
       "type": "conformance"
     }
