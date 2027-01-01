@@ -1,6 +1,6 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `141`
+- **Board Sequence (`board_seq`):** `143`
 - **Published Nodes:** `13` (`21` support edges)
 
 ## Table of Contents
@@ -723,7 +723,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ### SPEC-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 Integration, Guide & CLI
 
-- **Key:** `SPEC-003` · **Type:** `spec` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `5` · **Revision:** `r4` (`rev_u5xdkzpea7cka75ow7vvk7was4`)
+- **Key:** `SPEC-003` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r5` (`rev_brsuaoe2goiopegdf45soudwue`)
 - **Grounded On:** `FSPEC-003`, `SPEC-002`
 - **Supports:** `CONF-003`, `SPEC-004`
 

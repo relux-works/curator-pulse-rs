@@ -1,8 +1,8 @@
 # SPEC-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 Integration, Guide & CLI
 
-<!-- spec-sync: key=SPEC-003 type=spec state=accepted rev_no=4 rev_id=rev_u5xdkzpea7cka75ow7vvk7was4 -->
+<!-- spec-sync: key=SPEC-003 type=spec state=accepted rev_no=5 rev_id=rev_brsuaoe2goiopegdf45soudwue -->
 
-> **Key:** `SPEC-003` · **Type:** `spec` · **State:** `accepted` · **Support:** `unsupported` · **Revision:** `r4` (`rev_u5xdkzpea7cka75ow7vvk7was4`)
+> **Key:** `SPEC-003` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r5` (`rev_brsuaoe2goiopegdf45soudwue`)
 > **Grounded On:** [FSPEC-003](./FSPEC-003.md), [SPEC-002](./SPEC-002.md)
 > **Supports:** [CONF-003](./CONF-003.md), [SPEC-004](./SPEC-004.md)
 
