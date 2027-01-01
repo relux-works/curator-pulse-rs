@@ -4,7 +4,7 @@
 
 > **Key:** `FSPEC-003` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r1` (`rev_couhajf6rvgthszsefdjkt5q3y`)
 > **Grounded On:** [FSPEC-001](./FSPEC-001.md), [FSPEC-002](./FSPEC-002.md)
-> **Supports:** [PROOF-001](./PROOF-001.md), [SPEC-001](./SPEC-001.md), [SPEC-003](./SPEC-003.md), [SPEC-004](./SPEC-004.md)
+> **Supports:** [PROOF-001](./PROOF-001.md), [SPEC-001](./SPEC-001.md), [SPEC-003](./SPEC-003.md)
 
 ## 1. Abstract, Scope & Non-Goals
 

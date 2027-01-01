@@ -1,5 +1,5 @@
 {
-  "board_seq": 123,
+  "board_seq": 125,
   "edges": [
     {
       "kind": "supports",
@@ -63,11 +63,6 @@
     },
     {
       "kind": "supports",
-      "source": "FSPEC-003",
-      "target": "SPEC-004"
-    },
-    {
-      "kind": "supports",
       "source": "SPEC-001",
       "target": "CONF-001"
     },
@@ -85,11 +80,6 @@
       "kind": "supports",
       "source": "SPEC-002",
       "target": "SPEC-003"
-    },
-    {
-      "kind": "supports",
-      "source": "SPEC-002",
-      "target": "SPEC-004"
     },
     {
       "kind": "supports",
@@ -209,10 +199,10 @@
       "entity_id": "ent_trr5s6hwd5sj6ppsio6hqpiqe4",
       "file": "specs/SPEC-004.md",
       "key": "SPEC-004",
-      "rev_id": "rev_3z3kgozele67ua367xawdim7zy",
-      "rev_no": 2,
+      "rev_id": "rev_ze5jbqzxcmgsxfgsjruegvdwya",
+      "rev_no": 3,
       "state": "accepted",
-      "support_state": "unsupported",
+      "support_state": "supported",
       "title": "SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets",
       "type": "spec"
     },
@@ -279,7 +269,7 @@
       "proof": 1,
       "spec": 4
     },
-    "support_edges": 21,
+    "support_edges": 19,
     "total_nodes": 13
   }
 }

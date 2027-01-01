@@ -1,7 +1,7 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `123`
-- **Published Nodes:** `13` (`21` support edges)
+- **Board Sequence (`board_seq`):** `125`
+- **Published Nodes:** `13` (`19` support edges)
 
 ## Table of Contents
 
@@ -292,7 +292,7 @@ All supervision functions are total, deterministic, zero-allocation, and bounded
 
 - **Key:** `FSPEC-003` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r1` (`rev_couhajf6rvgthszsefdjkt5q3y`)
 - **Grounded On:** `FSPEC-001`, `FSPEC-002`
-- **Supports:** `PROOF-001`, `SPEC-001`, `SPEC-003`, `SPEC-004`
+- **Supports:** `PROOF-001`, `SPEC-001`, `SPEC-003`
 
 ## 1. Abstract, Scope & Non-Goals
 
@@ -660,7 +660,7 @@ execution_class = "guest"
 
 - **Key:** `SPEC-002` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r2` (`rev_gcuapltpsqjygmujxklcp3idbe`)
 - **Grounded On:** `FSPEC-001`, `SPEC-001`
-- **Supports:** `CONF-002`, `SPEC-003`, `SPEC-004`
+- **Supports:** `CONF-002`, `SPEC-003`
 
 ## 1. Abstract, Scope & Non-Goals
 
@@ -856,8 +856,8 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ### SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets
 
-- **Key:** `SPEC-004` · **Type:** `spec` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `6` · **Revision:** `r2` (`rev_3z3kgozele67ua367xawdim7zy`)
-- **Grounded On:** `FSPEC-003`, `SPEC-002`, `SPEC-003`
+- **Key:** `SPEC-004` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `6` · **Revision:** `r3` (`rev_ze5jbqzxcmgsxfgsjruegvdwya`)
+- **Grounded On:** `SPEC-003`
 - **Supports:** `CONF-004`
 
 ## 1. Abstract, Scope & Non-Goals
