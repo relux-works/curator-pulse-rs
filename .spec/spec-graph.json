@@ -1,5 +1,5 @@
 {
-  "board_seq": 98,
+  "board_seq": 102,
   "edges": [
     {
       "kind": "supports",
@@ -173,11 +173,11 @@
       "entity_id": "ent_vurgwfjmvbtglsyjnizindfgle",
       "file": "specs/SPEC-001.md",
       "key": "SPEC-001",
-      "rev_id": "rev_flpn7dc2nwdei235losiu4jbsy",
-      "rev_no": 1,
+      "rev_id": "rev_kpqmiliffoevfqhhx6oigblaci",
+      "rev_no": 4,
       "state": "accepted",
       "support_state": "supported",
-      "title": "SPEC-001: Topology Input, Owner-Held TOML Policy, Immutable Generation Publication & Immediate Revocation",
+      "title": "SPEC-001: Topology Input, Owner-Held TOML Policy, Configurable Channels, Immutable Publication & Revocation",
       "type": "spec"
     },
     {
@@ -188,7 +188,7 @@
       "rev_id": "rev_pboss6p6doelgkx2yqziicaq64",
       "rev_no": 1,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation",
       "type": "spec"
     },
@@ -200,7 +200,7 @@
       "rev_id": "rev_4imfak3cozxr63hpy7k66xmgeq",
       "rev_no": 1,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "SPEC-003: directory-view/v1, Strict SPEC-025 slot=directory Integration, Guide Rendering & Standalone CLI",
       "type": "spec"
     },
@@ -212,7 +212,7 @@
       "rev_id": "rev_lnva4nnw3mdtjuju3uxuberbky",
       "rev_no": 1,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets",
       "type": "spec"
     },
@@ -224,7 +224,7 @@
       "rev_id": "rev_6327qtpxdnvpk3ae2asrqcrv3i",
       "rev_no": 1,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "CONF-001: 64x64 Authorization Matrix, Re-Indexed Noninterference, Policy & Revocation Conformance Suite",
       "type": "conformance"
     },
@@ -236,7 +236,7 @@
       "rev_id": "rev_i4vo3f2tsbymyft372uupemode",
       "rev_no": 1,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite",
       "type": "conformance"
     },
@@ -248,7 +248,7 @@
       "rev_id": "rev_oep5dmkpcha3ua6f6luw64hoou",
       "rev_no": 1,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "CONF-003: directory-view/v1, SPEC-025 (env:{}) Parity, Prompt-Injection & CLI Conformance Suite",
       "type": "conformance"
     },
@@ -260,7 +260,7 @@
       "rev_id": "rev_zu5uys65ylxb562eoncdcnvk5y",
       "rev_no": 1,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite",
       "type": "conformance"
     }

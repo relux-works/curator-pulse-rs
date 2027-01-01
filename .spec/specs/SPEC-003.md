@@ -2,7 +2,7 @@
 
 <!-- spec-sync: key=SPEC-003 type=spec state=accepted rev_no=1 rev_id=rev_4imfak3cozxr63hpy7k66xmgeq -->
 
-> **Key:** `SPEC-003` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r1` (`rev_4imfak3cozxr63hpy7k66xmgeq`)
+> **Key:** `SPEC-003` · **Type:** `spec` · **State:** `accepted` · **Support:** `unsupported` · **Revision:** `r1` (`rev_4imfak3cozxr63hpy7k66xmgeq`)
 > **Grounded On:** [FSPEC-003](./FSPEC-003.md), [SPEC-002](./SPEC-002.md)
 > **Supports:** [CONF-003](./CONF-003.md), [SPEC-004](./SPEC-004.md)
 
