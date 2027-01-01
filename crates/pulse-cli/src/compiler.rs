@@ -3007,6 +3007,7 @@ mod tests {
         let pol_path = dir.join("policy.toml");
         let store_path = dir.join("store");
         std::fs::write(&topo_path, serde_json::to_vec_pretty(&topo)?)?;
+        std::fs::set_permissions(&topo_path, std::fs::Permissions::from_mode(0o600))?;
         std::fs::write(&pol_path, toml::to_string_pretty(&policy)?)?;
         std::fs::set_permissions(&pol_path, std::fs::Permissions::from_mode(0o600))?;
         compile_store(&topo_path, &pol_path, &store_path)?;

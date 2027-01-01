@@ -2998,26 +2998,14 @@ fn cp_pol_post_commit_pre_revocations_crash_consistent_snapshot()
         load_and_verify_view(&store_rev.join("principals/seat-alpha/view.json"))?;
     assert!(!rev_healed_alpha.peers.iter().any(|p| p.seat == "seat-beta"));
 
-    // Fault-injected pre-commit rollback in `revoke_seat` (non-root filesystem fault check;
-    // privilege-independent hook-injected rollback is also verified in `compiler::tests`):
-    let store_ro = scratch.path().join("store-rev-rollback");
-    compile_store(&topo1_path, &pol1_path, &store_ro)?;
-    if my_uid != 0 {
-        fs::set_permissions(&store_ro, fs::Permissions::from_mode(0o500))?;
-        let ro_err = revoke_seat(&store_ro, "seat-beta").err();
-        fs::set_permissions(&store_ro, fs::Permissions::from_mode(0o700))?;
-        assert_eq!(ro_err, Some(AppError::AtomicPublishFailed));
-        assert!(!store_ro.join("principals/seat-beta/.view.pending").exists());
-        assert!(!store_ro.join("principals/seat-alpha/.view.pending").exists());
-        assert!(load_and_verify_view(&store_ro.join("principals/seat-beta/view.json")).is_ok());
-        assert!(load_and_verify_view(&store_ro.join("principals/seat-alpha/view.json")).is_ok());
-    }
-
     // Privilege-independent view-first, marker-last ordering & error propagation check:
-    // inside a writable (`0o700`) stale seat dir, place a directory at `view.json` (which makes
-    // `unlinkat("view.json", 0)` fail with EISDIR/EPERM even as root!) alongside regular file
-    // `.view.pending` (which WOULD unlink cleanly if marker-first were attempted).
+    // (privilege-independent `revoke_seat` pre-commit rollback is verified in `compiler::tests`).
+    // Inside a writable (`0o700`) stale seat dir, place a directory at `view.json` (which makes
+    // `unlinkat("view.json", 0)` fail with EISDIR/EPERM even as root or under CAP_DAC_OVERRIDE!)
+    // alongside regular file `.view.pending` (which WOULD unlink cleanly if marker-first were attempted).
     // `reconcile_store` MUST propagate the error AND preserve `.view.pending` intact!
+    let store_ro = scratch.path().join("store-stale-removal");
+    compile_store(&topo1_path, &pol1_path, &store_ro)?;
     let stale_dir = store_ro.join("principals/seat-stale-removed");
     fs::create_dir_all(stale_dir.join("view.json"))?;
     fs::set_permissions(&stale_dir, fs::Permissions::from_mode(0o700))?;
