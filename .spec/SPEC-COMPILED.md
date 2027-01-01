@@ -1,6 +1,6 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `104`
+- **Board Sequence (`board_seq`):** `106`
 - **Published Nodes:** `13` (`21` support edges)
 
 ## Table of Contents
@@ -658,7 +658,7 @@ execution_class = "guest"
 
 ### SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation
 
-- **Key:** `SPEC-002` · **Type:** `spec` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `4` · **Revision:** `r1` (`rev_pboss6p6doelgkx2yqziicaq64`)
+- **Key:** `SPEC-002` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r2` (`rev_gcuapltpsqjygmujxklcp3idbe`)
 - **Grounded On:** `FSPEC-001`, `SPEC-001`
 - **Supports:** `CONF-002`, `SPEC-003`, `SPEC-004`
 
