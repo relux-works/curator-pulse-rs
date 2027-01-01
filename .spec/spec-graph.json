@@ -1,5 +1,5 @@
 {
-  "board_seq": 102,
+  "board_seq": 104,
   "edges": [
     {
       "kind": "supports",
@@ -221,11 +221,11 @@
       "entity_id": "ent_qcfewnlto2p7btaf5ymy3t3kba",
       "file": "specs/CONF-001.md",
       "key": "CONF-001",
-      "rev_id": "rev_6327qtpxdnvpk3ae2asrqcrv3i",
-      "rev_no": 1,
+      "rev_id": "rev_424g6ty5uetto4dsh6l2fpuqfa",
+      "rev_no": 2,
       "state": "accepted",
-      "support_state": "unsupported",
-      "title": "CONF-001: 64x64 Authorization Matrix, Re-Indexed Noninterference, Policy & Revocation Conformance Suite",
+      "support_state": "supported",
+      "title": "CONF-001: 64x64 Authorization & Channel Matrix, Noninterference, Policy & Revocation Conformance Suite",
       "type": "conformance"
     },
     {

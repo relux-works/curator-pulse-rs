@@ -3,7 +3,7 @@
 > Generated specification snapshot from published knowledge nodes (accepted, superseded, deprecated, retired). Do not hand-edit; regenerate from the source knowledge board.
 
 - **Project:** `Curator Pulse RS`
-- **Board Sequence (`board_seq`):** `102`
+- **Board Sequence (`board_seq`):** `104`
 - **Published Nodes:** `13` (`21` epistemic edges)
 - **Artifacts:** [SPEC-COMPILED.md](./SPEC-COMPILED.md) · [spec-graph.json](./spec-graph.json) · `./specs/<KEY>.md`
 
@@ -20,7 +20,7 @@
 | [SPEC-002](./specs/SPEC-002.md) | `spec` | `accepted` | `unsupported` | r1 (`rev_pboss6p6doelgkx2yqziicaq64`) | SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation |
 | [SPEC-003](./specs/SPEC-003.md) | `spec` | `accepted` | `unsupported` | r1 (`rev_4imfak3cozxr63hpy7k66xmgeq`) | SPEC-003: directory-view/v1, Strict SPEC-025 slot=directory Integration, Guide Rendering & Standalone CLI |
 | [SPEC-004](./specs/SPEC-004.md) | `spec` | `accepted` | `unsupported` | r1 (`rev_lnva4nnw3mdtjuju3uxuberbky`) | SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets |
-| [CONF-001](./specs/CONF-001.md) | `conformance` | `accepted` | `unsupported` | r1 (`rev_6327qtpxdnvpk3ae2asrqcrv3i`) | CONF-001: 64x64 Authorization Matrix, Re-Indexed Noninterference, Policy & Revocation Conformance Suite |
+| [CONF-001](./specs/CONF-001.md) | `conformance` | `accepted` | `supported` | r2 (`rev_424g6ty5uetto4dsh6l2fpuqfa`) | CONF-001: 64x64 Authorization & Channel Matrix, Noninterference, Policy & Revocation Conformance Suite |
 | [CONF-002](./specs/CONF-002.md) | `conformance` | `accepted` | `unsupported` | r1 (`rev_i4vo3f2tsbymyft372uupemode`) | CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite |
 | [CONF-003](./specs/CONF-003.md) | `conformance` | `accepted` | `unsupported` | r1 (`rev_oep5dmkpcha3ua6f6luw64hoou`) | CONF-003: directory-view/v1, SPEC-025 (env:{}) Parity, Prompt-Injection & CLI Conformance Suite |
 | [CONF-004](./specs/CONF-004.md) | `conformance` | `accepted` | `unsupported` | r1 (`rev_zu5uys65ylxb562eoncdcnvk5y`) | CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite |
