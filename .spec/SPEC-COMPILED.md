@@ -1,6 +1,6 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `135`
+- **Board Sequence (`board_seq`):** `137`
 - **Published Nodes:** `13` (`21` support edges)
 
 ## Table of Contents
@@ -938,7 +938,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ### CONF-001: 64x64 Authorization & Channel Matrix, Noninterference, Policy & Revocation Conformance Suite
 
-- **Key:** `CONF-001` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `4` · **Revision:** `r2` (`rev_424g6ty5uetto4dsh6l2fpuqfa`)
+- **Key:** `CONF-001` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r3` (`rev_ekl5nmvelgrgdhp4ndnto6j7z4`)
 - **Grounded On:** `SPEC-001`
 
 ## 1. Abstract, Scope & Non-Goals
