@@ -1,8 +1,8 @@
 # CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite
 
-<!-- spec-sync: key=CONF-002 type=conformance state=accepted rev_no=1 rev_id=rev_i4vo3f2tsbymyft372uupemode -->
+<!-- spec-sync: key=CONF-002 type=conformance state=accepted rev_no=2 rev_id=rev_6hbru2rofvbsrnahcrcpnwvwsu -->
 
-> **Key:** `CONF-002` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Revision:** `r1` (`rev_i4vo3f2tsbymyft372uupemode`)
+> **Key:** `CONF-002` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r2` (`rev_6hbru2rofvbsrnahcrcpnwvwsu`)
 > **Grounded On:** [SPEC-002](./SPEC-002.md)
 
 ## 1. Abstract, Scope & Non-Goals

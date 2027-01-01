@@ -1,6 +1,6 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `106`
+- **Board Sequence (`board_seq`):** `108`
 - **Published Nodes:** `13` (`21` support edges)
 
 ## Table of Contents
@@ -960,7 +960,7 @@ Covers 100% of `CP-POL-001`–`CP-POL-005` with positive, negative, boundary, an
 
 ### CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite
 
-- **Key:** `CONF-002` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `5` · **Revision:** `r1` (`rev_i4vo3f2tsbymyft372uupemode`)
+- **Key:** `CONF-002` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r2` (`rev_6hbru2rofvbsrnahcrcpnwvwsu`)
 - **Grounded On:** `SPEC-002`
 
 ## 1. Abstract, Scope & Non-Goals
