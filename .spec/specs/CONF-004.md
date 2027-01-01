@@ -1,8 +1,8 @@
 # CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite
 
-<!-- spec-sync: key=CONF-004 type=conformance state=accepted rev_no=5 rev_id=rev_fbizslhqj4yiwuf62zg3hteq3q -->
+<!-- spec-sync: key=CONF-004 type=conformance state=accepted rev_no=6 rev_id=rev_uodgvbkxd5wenb252fet2efhr4 -->
 
-> **Key:** `CONF-004` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Revision:** `r5` (`rev_fbizslhqj4yiwuf62zg3hteq3q`)
+> **Key:** `CONF-004` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r6` (`rev_uodgvbkxd5wenb252fet2efhr4`)
 > **Grounded On:** [SPEC-004](./SPEC-004.md)
 
 ## 1. Abstract, Scope & Non-Goals

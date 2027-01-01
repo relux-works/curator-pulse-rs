@@ -3,7 +3,7 @@
 > Generated specification snapshot from published knowledge nodes (accepted, superseded, deprecated, retired). Do not hand-edit; regenerate from the source knowledge board.
 
 - **Project:** `Curator Pulse RS`
-- **Board Sequence (`board_seq`):** `175`
+- **Board Sequence (`board_seq`):** `177`
 - **Published Nodes:** `13` (`21` epistemic edges)
 - **Artifacts:** [SPEC-COMPILED.md](./SPEC-COMPILED.md) · [spec-graph.json](./spec-graph.json) · `./specs/<KEY>.md`
 
@@ -23,4 +23,4 @@
 | [CONF-001](./specs/CONF-001.md) | `conformance` | `accepted` | `supported` | r4 (`rev_gdq3nwz55xaby3qfwvi34oqksy`) | CONF-001: 64x64 Matrix, Landlords, Preferred Channels, Noninterference & Revocation Conformance Suite |
 | [CONF-002](./specs/CONF-002.md) | `conformance` | `accepted` | `supported` | r4 (`rev_p6v6tfmufwdmstkqotpzrs4t5q`) | CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite |
 | [CONF-003](./specs/CONF-003.md) | `conformance` | `accepted` | `supported` | r5 (`rev_xnoj57jh3fyfppvx33mgxjm4ha`) | CONF-003: directory-view/v3 (v1/v2 Triple-Reader), Landlords, Preferred Channels, SPEC-025 & CLI Conformance Suite |
-| [CONF-004](./specs/CONF-004.md) | `conformance` | `accepted` | `unsupported` | r5 (`rev_fbizslhqj4yiwuf62zg3hteq3q`) | CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite |
+| [CONF-004](./specs/CONF-004.md) | `conformance` | `accepted` | `supported` | r6 (`rev_uodgvbkxd5wenb252fet2efhr4`) | CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite |
