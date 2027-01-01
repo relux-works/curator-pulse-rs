@@ -950,6 +950,10 @@ fn remove_managed_seat_dir_safely(
         return Ok(());
     }
     let old_dir = principals_dir.open_subdir(seat_id, false)?;
+    // Explicitly unlink `view.json` first with error propagation before enumerating
+    // any remaining non-marker entries so `.view.pending` can NEVER be cleared while
+    // `view.json` may still remain on disk.
+    old_dir.unlink_file_if_exists("view.json")?;
     for entry in old_dir.list_entry_names()? {
         if entry == VIEW_PENDING_MARKER {
             continue;
@@ -961,6 +965,9 @@ fn remove_managed_seat_dir_safely(
         }
     }
     old_dir.sync_dir()?;
+    if old_dir.exists_entry("view.json")? {
+        return Err(AppError::AtomicPublishFailed);
+    }
     if old_dir.exists_entry(VIEW_PENDING_MARKER)? {
         old_dir.unlink_file_if_exists(VIEW_PENDING_MARKER)?;
         old_dir.sync_dir()?;
@@ -999,10 +1006,9 @@ pub fn compile_store(
         if compiled.policy_generation <= prior.active_generation {
             return Err(AppError::GenerationRollback);
         }
-        if let Ok(prior_meta) = load_generation_meta(&store_dir, prior) {
-            for s in prior_meta.seats {
-                prior_seats.insert(s.id);
-            }
+        let prior_meta = load_generation_meta(&store_dir, prior)?;
+        for s in prior_meta.seats {
+            prior_seats.insert(s.id);
         }
         Some(load_effective_revocation_ledger(&store_dir, prior)?)
     } else {
@@ -1347,6 +1353,17 @@ fn serialize_seat_artifact(seat: &CompiledSeat) -> Result<Vec<u8>, AppError> {
 /// a fail-closed `directory-revoked/v1` tombstone, and scrub the revoked seat
 /// from all other active principals' static views under an exclusive store lock.
 pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, AppError> {
+    revoke_seat_with_hook(store_path, seat, || Ok(()))
+}
+
+fn revoke_seat_with_hook<F>(
+    store_path: &Path,
+    seat: &str,
+    before_ledger_commit: F,
+) -> Result<RevocationLedger, AppError>
+where
+    F: FnOnce() -> Result<(), AppError>,
+{
     let _ = label_from_str(seat)?;
     let store_dir = DirHandle::open_existing(store_path, true)?;
     let _store_lock = store_dir.lock_exclusive(".store.lock")?;
@@ -1432,6 +1449,7 @@ pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, Ap
             sdir.write_file_atomic(VIEW_PENDING_MARKER, b"", 0o600)?;
         }
         store_dir.stage_file_synced(&tmp_rev_name, &ledger_bytes, 0o600)?;
+        before_ledger_commit()?;
         store_dir.rename_entry_no_sync(&tmp_rev_name, "revocations.json")
     })();
     if let Err(err) = pre_commit_res {
@@ -2917,6 +2935,101 @@ mod tests {
             authorize_delivery_for_peer(&store_path, guest_uid, "seat-gw", "r7").refusal_code,
             Some(DeliveryRefusalCode::AccessDenied)
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn revoke_pre_commit_fault_rolls_back_all_pending_markers_independent_of_uid()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let base = std::fs::canonicalize(std::env::temp_dir())?;
+        let dir = base.join(format!("pulse-unit-rev-rb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+
+        let topo = TopologyExport {
+            schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
+            generation: 1,
+            seats: vec![
+                TopologySeat {
+                    id: "seat-root".to_string(),
+                    supervisor: None,
+                    class: SeatClass::Operator,
+                },
+                TopologySeat {
+                    id: "seat-alpha".to_string(),
+                    supervisor: Some("seat-root".to_string()),
+                    class: SeatClass::Lead,
+                },
+                TopologySeat {
+                    id: "seat-beta".to_string(),
+                    supervisor: Some("seat-root".to_string()),
+                    class: SeatClass::Worker,
+                },
+            ],
+        };
+        let policy = PulsePolicy {
+            schema: SCHEMA_PULSE_POLICY.to_string(),
+            policy_generation: 1,
+            revoked: vec![],
+            contours: BTreeMap::new(),
+            domains: BTreeMap::new(),
+            tools: BTreeMap::new(),
+            channels: BTreeMap::new(),
+            grants: vec![
+                GrantEntry {
+                    from: "seat-alpha".to_string(),
+                    to: "seat-root".to_string(),
+                    observe: true,
+                    message: true,
+                },
+                GrantEntry {
+                    from: "seat-alpha".to_string(),
+                    to: "seat-beta".to_string(),
+                    observe: true,
+                    message: true,
+                },
+                GrantEntry {
+                    from: "seat-beta".to_string(),
+                    to: "seat-root".to_string(),
+                    observe: true,
+                    message: true,
+                },
+            ],
+            gateways: vec![],
+            principals: vec![],
+            reinstatements: vec![],
+        };
+        let topo_path = dir.join("topo.json");
+        let pol_path = dir.join("policy.toml");
+        let store_path = dir.join("store");
+        std::fs::write(&topo_path, serde_json::to_vec_pretty(&topo)?)?;
+        std::fs::write(&pol_path, toml::to_string_pretty(&policy)?)?;
+        std::fs::set_permissions(&pol_path, std::fs::Permissions::from_mode(0o600))?;
+        compile_store(&topo_path, &pol_path, &store_path)?;
+
+        // Inject pre-rename fault AFTER `.view.pending` markers and `.revocations.json.tmp.*`
+        // have been durably written; works identically for root and non-root callers.
+        let mut saw_markers = false;
+        let err = revoke_seat_with_hook(&store_path, "seat-beta", || {
+            saw_markers = store_path.join("principals/seat-beta/.view.pending").is_file()
+                && store_path.join("principals/seat-alpha/.view.pending").is_file();
+            Err(AppError::AtomicPublishFailed)
+        })
+        .err();
+        assert!(saw_markers);
+        assert_eq!(err, Some(AppError::AtomicPublishFailed));
+        assert!(!store_path.join("principals/seat-beta/.view.pending").exists());
+        assert!(!store_path.join("principals/seat-alpha/.view.pending").exists());
+        assert!(load_and_verify_view(&store_path.join("principals/seat-beta/view.json")).is_ok());
+        assert!(load_and_verify_view(&store_path.join("principals/seat-alpha/view.json")).is_ok());
+        let ledger: RevocationLedger =
+            serde_json::from_slice(&std::fs::read(store_path.join("revocations.json"))?)?;
+        assert_eq!(ledger.revocation_epoch, 0);
+        assert!(ledger.revoked_seats.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())

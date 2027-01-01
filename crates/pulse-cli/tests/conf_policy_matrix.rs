@@ -2998,38 +2998,43 @@ fn cp_pol_post_commit_pre_revocations_crash_consistent_snapshot()
         load_and_verify_view(&store_rev.join("principals/seat-alpha/view.json"))?;
     assert!(!rev_healed_alpha.peers.iter().any(|p| p.seat == "seat-beta"));
 
-    // Fault-injected pre-commit rollback in `revoke_seat`: make store_dir read-only (`0o500`)
-    // so staging `.revocations.json.tmp.*` fails AFTER `.view.pending` markers are created;
-    // `revoke_seat` MUST roll back EVERY `.view.pending` marker so Mode B remains readable!
+    // Fault-injected pre-commit rollback in `revoke_seat` (non-root filesystem fault check;
+    // privilege-independent hook-injected rollback is also verified in `compiler::tests`):
     let store_ro = scratch.path().join("store-rev-rollback");
     compile_store(&topo1_path, &pol1_path, &store_ro)?;
-    fs::set_permissions(&store_ro, fs::Permissions::from_mode(0o500))?;
-    let ro_err = revoke_seat(&store_ro, "seat-beta").err();
-    fs::set_permissions(&store_ro, fs::Permissions::from_mode(0o700))?;
-    assert_eq!(ro_err, Some(AppError::AtomicPublishFailed));
-    assert!(!store_ro.join("principals/seat-beta/.view.pending").exists());
-    assert!(!store_ro.join("principals/seat-alpha/.view.pending").exists());
-    assert!(load_and_verify_view(&store_ro.join("principals/seat-beta/view.json")).is_ok());
-    assert!(load_and_verify_view(&store_ro.join("principals/seat-alpha/view.json")).is_ok());
+    if my_uid != 0 {
+        fs::set_permissions(&store_ro, fs::Permissions::from_mode(0o500))?;
+        let ro_err = revoke_seat(&store_ro, "seat-beta").err();
+        fs::set_permissions(&store_ro, fs::Permissions::from_mode(0o700))?;
+        assert_eq!(ro_err, Some(AppError::AtomicPublishFailed));
+        assert!(!store_ro.join("principals/seat-beta/.view.pending").exists());
+        assert!(!store_ro.join("principals/seat-alpha/.view.pending").exists());
+        assert!(load_and_verify_view(&store_ro.join("principals/seat-beta/view.json")).is_ok());
+        assert!(load_and_verify_view(&store_ro.join("principals/seat-alpha/view.json")).is_ok());
+    }
 
-    // View-first, marker-last error propagation during stale-seat directory removal:
-    // if a stale removed seat dir is read-only (`0o500`) with `.view.pending` + `view.json`,
-    // `reconcile_store` MUST propagate the error AND MUST NOT clear `.view.pending`!
+    // Privilege-independent view-first, marker-last ordering & error propagation check:
+    // inside a writable (`0o700`) stale seat dir, place a directory at `view.json` (which makes
+    // `unlinkat("view.json", 0)` fail with EISDIR/EPERM even as root!) alongside regular file
+    // `.view.pending` (which WOULD unlink cleanly if marker-first were attempted).
+    // `reconcile_store` MUST propagate the error AND preserve `.view.pending` intact!
     let stale_dir = store_ro.join("principals/seat-stale-removed");
-    fs::create_dir_all(&stale_dir)?;
+    fs::create_dir_all(stale_dir.join("view.json"))?;
     fs::set_permissions(&stale_dir, fs::Permissions::from_mode(0o700))?;
-    write_mode(&stale_dir.join("view.json"), &gen1_beta_view, 0o640)?;
     write_mode(&stale_dir.join(".view.pending"), b"", 0o600)?;
-    fs::set_permissions(&stale_dir, fs::Permissions::from_mode(0o500))?;
     let stale_err = reconcile_store(&store_ro).err();
-    fs::set_permissions(&stale_dir, fs::Permissions::from_mode(0o700))?;
-    assert!(stale_err.is_some());
+    assert_eq!(stale_err, Some(AppError::AtomicPublishFailed));
     assert!(stale_dir.join(".view.pending").exists());
+    assert!(stale_dir.join("view.json").is_dir());
+
+    // Replace directory `view.json` with a regular file -> Mode B fails closed on `.view.pending`,
+    // then `reconcile_store` cleanly removes `view.json`, clears `.view.pending`, and rmdirs!
+    fs::remove_dir(stale_dir.join("view.json"))?;
+    write_mode(&stale_dir.join("view.json"), &gen1_beta_view, 0o640)?;
     assert_eq!(
         load_and_verify_view(&stale_dir.join("view.json")).err(),
         Some(AppError::InputCustody)
     );
-    // Once writable, reconcile_store removes view.json, clears .view.pending, and rmdirs cleanly
     reconcile_store(&store_ro)?;
     assert!(!stale_dir.exists());
 

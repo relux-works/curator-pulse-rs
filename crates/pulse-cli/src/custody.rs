@@ -30,6 +30,18 @@ fn current_euid() -> u32 {
 }
 
 #[allow(unsafe_code)]
+fn clear_errno() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        *libc::__error() = 0;
+    }
+    #[cfg(target_os = "linux")]
+    unsafe {
+        *libc::__errno_location() = 0;
+    }
+}
+
+#[allow(unsafe_code)]
 fn fstat_fd(fd: RawFd) -> Result<libc::stat, AppError> {
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     let rc = unsafe { libc::fstat(fd, &raw mut st) };
@@ -511,20 +523,30 @@ impl DirHandle {
         unsafe { libc::rewinddir(dirp) };
 
         let mut names = Vec::new();
+        let mut read_err = false;
         loop {
+            clear_errno();
             let ent = unsafe { libc::readdir(dirp) };
             if ent.is_null() {
+                if std::io::Error::last_os_error().raw_os_error().unwrap_or(0) != 0 {
+                    read_err = true;
+                }
                 break;
             }
             let name_cstr = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
             if name_cstr == c"." || name_cstr == c".." {
                 continue;
             }
-            if let Ok(s) = name_cstr.to_str() {
-                names.push(s.to_string());
-            }
+            let Ok(s) = name_cstr.to_str() else {
+                read_err = true;
+                break;
+            };
+            names.push(s.to_string());
         }
         let _ = unsafe { libc::closedir(dirp) };
+        if read_err {
+            return Err(AppError::InputCustody);
+        }
         names.sort();
         Ok(names)
     }
@@ -592,9 +614,14 @@ fn clear_dir_contents(dirfd: RawFd) -> Result<(), AppError> {
     unsafe { libc::rewinddir(dirp) };
 
     let mut entries = Vec::new();
+    let mut read_err = false;
     loop {
+        clear_errno();
         let ent = unsafe { libc::readdir(dirp) };
         if ent.is_null() {
+            if std::io::Error::last_os_error().raw_os_error().unwrap_or(0) != 0 {
+                read_err = true;
+            }
             break;
         }
         let name_cstr = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
@@ -604,6 +631,9 @@ fn clear_dir_contents(dirfd: RawFd) -> Result<(), AppError> {
         entries.push(name_cstr.to_owned());
     }
     let _ = unsafe { libc::closedir(dirp) };
+    if read_err {
+        return Err(AppError::AtomicPublishFailed);
+    }
 
     for entry in entries {
         let st = fstatat_nofollow(dirfd, &entry)?;
