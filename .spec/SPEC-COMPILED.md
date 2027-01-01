@@ -1,6 +1,6 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `116`
+- **Board Sequence (`board_seq`):** `118`
 - **Published Nodes:** `13` (`21` support edges)
 
 ## Table of Contents
@@ -1063,7 +1063,7 @@ Covers 100% of `CP-VIEW-001`–`CP-VIEW-004`.
 
 ### CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite
 
-- **Key:** `CONF-004` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `7` · **Revision:** `r1` (`rev_zu5uys65ylxb562eoncdcnvk5y`)
+- **Key:** `CONF-004` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `7` · **Revision:** `r2` (`rev_uoagwwdlskakyshz37invmf74e`)
 - **Grounded On:** `SPEC-004`
 
 ## 1. Abstract, Scope & Non-Goals
