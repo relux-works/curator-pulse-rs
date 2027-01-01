@@ -16,9 +16,9 @@ use pulse_cli::schema::{
     CallerSummary, ChannelEndpoint, ChannelKind, DeliveryRefusalCode, DirectoryViewV1,
     ExecutionClass, GatewayBinding, GenerationMeta, GrantEntry, MAX_POLICY_FILE_BYTES,
     MetaSeatRecord, PeerEntryV1, PrincipalBinding, PulsePolicy, Readiness, ReinstatementEntry,
-    RevocationLedger, SCHEMA_DIRECTORY_VIEW_V1, SCHEMA_GENERATION_META, SCHEMA_PULSE_POLICY,
-    SCHEMA_REVOCATIONS, SCHEMA_STORE_CURRENT, SCHEMA_TOPOLOGY_EXPORT, SeatClass, StoreCurrent,
-    TopologyExport, TopologySeat, WireRouteMode,
+    RevocationLedger, SCHEMA_DIRECTORY_VIEW_V1, SCHEMA_DIRECTORY_VIEW_V2, SCHEMA_GENERATION_META,
+    SCHEMA_PULSE_POLICY, SCHEMA_REVOCATIONS, SCHEMA_STORE_CURRENT, SCHEMA_TOPOLOGY_EXPORT,
+    SeatClass, StoreCurrent, TopologyExport, TopologySeat, WireRouteMode,
 };
 use pulse_core::{MAX_GUIDE_BYTES, MAX_GUIDE_PEERS, NO_SEAT};
 
@@ -959,6 +959,27 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
         route_from_view(s01_view, "seat-25").err(),
         Some(AppError::AccessDenied)
     );
+    // Exhaustive 64-target differential check for unbound cooperative fallback seat-01
+    let s01_idx = *coop_compiled.seat_index.get("seat-01").ok_or("seat-01 idx")?;
+    for target_seat in &coop_compiled.seats {
+        let full = pulse_core::routing::check_route(&coop_compiled.graph, s01_idx, target_seat.index);
+        let local = route_from_view(s01_view, &target_seat.id);
+        match (full, local) {
+            (Ok(f), Ok(l)) => {
+                assert_eq!(WireRouteMode::from(f.mode), l.mode);
+                assert_eq!(l.channels, expected_seat_channels(&target_seat.id));
+            }
+            (Err(pulse_core::CoreError::AccessDenied), Err(AppError::AccessDenied))
+            | (Err(pulse_core::CoreError::RouteDenied), Err(AppError::RouteDenied)) => {}
+            (other_f, other_l) => {
+                return Err(format!(
+                    "unbound cooperative differential mismatch on {}: full={other_f:?} local={other_l:?}",
+                    target_seat.id
+                )
+                .into());
+            }
+        }
+    }
 
     // Negative core invariant refusals: self-supervision, cycle, message without observe,
     // guest supervising another seat, and unauthorized supervisor.
@@ -1048,6 +1069,11 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
                 supervisor: Some("seat-root".to_string()),
                 class: SeatClass::Worker,
             },
+            TopologySeat {
+                id: "seat-rev".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Worker,
+            },
         ],
     };
 
@@ -1059,6 +1085,7 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
             "seat-a-gw".to_string(),
             "seat-alpha".to_string(),
             "seat-obs".to_string(),
+            "seat-rev".to_string(),
         ],
     );
     contours1.insert("contour-guest".to_string(), vec!["seat-guest".to_string()]);
@@ -1090,6 +1117,13 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
             target: "@obs-v1:private.example".to_string(),
         }],
     );
+    channels1.insert(
+        "seat-rev".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "@rev-v1:private.example".to_string(),
+        }],
+    );
     let public_gw_channels = vec![ChannelEndpoint {
         kind: ChannelKind::Matrix,
         target: "!public-lobby:gateway.example".to_string(),
@@ -1097,7 +1131,7 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
     let pol1 = PulsePolicy {
         schema: SCHEMA_PULSE_POLICY.to_string(),
         policy_generation: 1,
-        revoked: vec![],
+        revoked: vec!["seat-rev".to_string()],
         contours: contours1,
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
@@ -1234,12 +1268,20 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
             target: "@hidden-after:private.example".to_string(),
         }],
     );
-    // Mutate observe-only peer `seat-obs` channel — MUST NOT alter `seat-alpha` view bytes!
+    // Mutate observe-only peer `seat-obs` AND revoked seat `seat-rev` channels —
+    // MUST NOT alter `seat-alpha` or `seat-guest` view bytes!
     pol2.channels.insert(
         "seat-obs".to_string(),
         vec![ChannelEndpoint {
             kind: ChannelKind::Matrix,
             target: "@obs-v2-mutated:private.example".to_string(),
+        }],
+    );
+    pol2.channels.insert(
+        "seat-rev".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "@rev-v2-mutated:private.example".to_string(),
         }],
     );
     pol2.grants
@@ -1319,6 +1361,11 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
     for entry in fs::read_dir(store_path.join("generations"))? {
         let name = entry?.file_name();
         assert!(!name.to_string_lossy().contains(".tmp."));
+    }
+    // Pre-commit failure MUST leave zero `.view.pending` markers and keep Mode B views readable
+    for seat_id in ["seat-root", "seat-alpha", "seat-guest"] {
+        assert!(!store_path.join(format!("principals/{seat_id}/.view.pending")).exists());
+        assert!(load_and_verify_view(&store_path.join(format!("principals/{seat_id}/view.json"))).is_ok());
     }
 
     // Generation rollback and replay refused
@@ -1612,7 +1659,8 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
         Some(AppError::PolicyInvalid)
     );
 
-    // Exact live epoch (3) reinstatement succeeds, deletes removed seat-alpha, and advances epoch to 4
+    // Exact live epoch (3) reinstatement of seat-peer succeeds, deletes removed seat-alpha dir,
+    // advances epoch to 4, AND preserves absent revoked seats ["seat-alpha", "seat-gw"] in revocations.json!
     let mut pol2_ok = pol2_omit.clone();
     pol2_ok.reinstatements = vec![ReinstatementEntry {
         seat: "seat-peer".to_string(),
@@ -1622,28 +1670,98 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
     write_mode(&pol2_ok_path, toml::to_string(&pol2_ok)?.as_bytes(), 0o600)?;
     let s2 = compile_store(&topo2_path, &pol2_ok_path, &store_path)?;
     assert_eq!(s2.active_generation, 2);
+    assert_eq!(s2.revoked_count, 2);
     assert!(!store_path.join("principals/seat-alpha/view.json").exists());
     assert!(load_and_verify_view(&store_path.join("principals/seat-peer/view.json")).is_ok());
+    let ledger4: RevocationLedger =
+        serde_json::from_slice(&fs::read(store_path.join("revocations.json"))?)?;
+    assert_eq!(ledger4.revocation_epoch, 4);
+    assert_eq!(ledger4.revoked_seats, vec!["seat-alpha", "seat-gw"]);
 
-    // Revoke seat-peer a SECOND time (epoch advances from 4 to 5) -> reusing stale
-    // reinstatement epoch 3 (or 4) on Gen 3 MUST fail with PolicyInvalid!
-    let ledger5 = revoke_seat(&store_path, "seat-peer")?;
-    assert_eq!(ledger5.revocation_epoch, 5);
-    for stale_epoch in [3u64, 4u64] {
-        let mut pol3_stale = pol2_omit.clone();
-        pol3_stale.policy_generation = 3;
-        pol3_stale.reinstatements = vec![ReinstatementEntry {
+    // Re-adding previously dropped revoked seat-alpha in Gen 3 WITHOUT reinstatement (or with
+    // stale epoch 3) MUST refuse PolicyInvalid! Reinstating seat-alpha with live epoch 4 succeeds
+    // while keeping seat-gw revoked in revocations.json!
+    let mut topo3 = topo2.clone();
+    topo3.generation = 3;
+    topo3.seats.push(TopologySeat {
+        id: "seat-alpha".to_string(),
+        supervisor: Some("seat-root".to_string()),
+        class: SeatClass::Lead,
+    });
+    let topo3_path = scratch.path().join("topo3.json");
+    write_mode(&topo3_path, &serde_json::to_vec(&topo3)?, 0o600)?;
+    let mut pol3_readd_omit = pol2_omit.clone();
+    pol3_readd_omit.policy_generation = 3;
+    pol3_readd_omit.grants.push(GrantEntry {
+        from: "seat-alpha".to_string(),
+        to: "seat-root".to_string(),
+        observe: true,
+        message: true,
+    });
+    let pol3_readd_omit_path = scratch.path().join("pol3-readd-omit.toml");
+    write_mode(
+        &pol3_readd_omit_path,
+        toml::to_string(&pol3_readd_omit)?.as_bytes(),
+        0o600,
+    )?;
+    assert_eq!(
+        compile_store(&topo3_path, &pol3_readd_omit_path, &store_path).err(),
+        Some(AppError::PolicyInvalid)
+    );
+    let mut pol3_readd_stale = pol3_readd_omit.clone();
+    pol3_readd_stale.reinstatements = vec![ReinstatementEntry {
+        seat: "seat-alpha".to_string(),
+        expected_revocation_epoch: 3,
+    }];
+    let pol3_readd_stale_path = scratch.path().join("pol3-readd-stale.toml");
+    write_mode(
+        &pol3_readd_stale_path,
+        toml::to_string(&pol3_readd_stale)?.as_bytes(),
+        0o600,
+    )?;
+    assert_eq!(
+        compile_store(&topo3_path, &pol3_readd_stale_path, &store_path).err(),
+        Some(AppError::PolicyInvalid)
+    );
+    let mut pol3_readd_ok = pol3_readd_omit.clone();
+    pol3_readd_ok.reinstatements = vec![ReinstatementEntry {
+        seat: "seat-alpha".to_string(),
+        expected_revocation_epoch: 4,
+    }];
+    let pol3_readd_ok_path = scratch.path().join("pol3-readd-ok.toml");
+    write_mode(
+        &pol3_readd_ok_path,
+        toml::to_string(&pol3_readd_ok)?.as_bytes(),
+        0o600,
+    )?;
+    let s3 = compile_store(&topo3_path, &pol3_readd_ok_path, &store_path)?;
+    assert_eq!(s3.active_generation, 3);
+    assert_eq!(s3.revoked_count, 1);
+    let ledger5_after_readd: RevocationLedger =
+        serde_json::from_slice(&fs::read(store_path.join("revocations.json"))?)?;
+    assert_eq!(ledger5_after_readd.revocation_epoch, 5);
+    assert_eq!(ledger5_after_readd.revoked_seats, vec!["seat-gw"]);
+    assert!(load_and_verify_view(&store_path.join("principals/seat-alpha/view.json")).is_ok());
+
+    // Revoke seat-peer a SECOND time (epoch advances from 5 to 6) -> reusing stale
+    // reinstatement epochs 3, 4, or 5 on Gen 4 MUST fail with PolicyInvalid!
+    let ledger6 = revoke_seat(&store_path, "seat-peer")?;
+    assert_eq!(ledger6.revocation_epoch, 6);
+    for stale_epoch in [3u64, 4u64, 5u64] {
+        let mut pol4_stale = pol2_omit.clone();
+        pol4_stale.policy_generation = 4;
+        pol4_stale.reinstatements = vec![ReinstatementEntry {
             seat: "seat-peer".to_string(),
             expected_revocation_epoch: stale_epoch,
         }];
-        let pol3_path = scratch.path().join(format!("pol3-stale-{stale_epoch}.toml"));
+        let pol4_path = scratch.path().join(format!("pol4-stale-{stale_epoch}.toml"));
         write_mode(
-            &pol3_path,
-            toml::to_string(&pol3_stale)?.as_bytes(),
+            &pol4_path,
+            toml::to_string(&pol4_stale)?.as_bytes(),
             0o600,
         )?;
         assert_eq!(
-            compile_store(&topo2_path, &pol3_path, &store_path).err(),
+            compile_store(&topo2_path, &pol4_path, &store_path).err(),
             Some(AppError::PolicyInvalid)
         );
     }
@@ -1885,6 +2003,344 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
     let v1_lead_loaded2 = load_and_verify_view(&v1_store.join("principals/seat-lead/view.json"))?;
     assert_eq!(v1_lead_loaded2.schema, SCHEMA_DIRECTORY_VIEW_V1);
     assert!(v1_lead_loaded2.peers.is_empty());
+
+    // 5b. End-to-end v1 -> v2 store upgrade preserving live revocation ledger continuity:
+    let v2_upgrade_topo = TopologyExport {
+        schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
+        generation: 2,
+        seats: vec![
+            TopologySeat {
+                id: "seat-root".to_string(),
+                supervisor: None,
+                class: SeatClass::Operator,
+            },
+            TopologySeat {
+                id: "seat-lead".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Lead,
+            },
+            TopologySeat {
+                id: "seat-peer".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Worker,
+            },
+        ],
+    };
+    let mut v2_upgrade_channels = BTreeMap::new();
+    v2_upgrade_channels.insert(
+        "seat-peer".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "@peer-v2:fleet.example".to_string(),
+        }],
+    );
+    let v2_upgrade_pol_omit = PulsePolicy {
+        schema: SCHEMA_PULSE_POLICY.to_string(),
+        policy_generation: 2,
+        revoked: vec![],
+        contours: BTreeMap::new(),
+        domains: BTreeMap::new(),
+        tools: BTreeMap::new(),
+        channels: v2_upgrade_channels,
+        grants: vec![
+            GrantEntry {
+                from: "seat-lead".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-lead".to_string(),
+                to: "seat-peer".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-peer".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+        ],
+        gateways: vec![],
+        principals: vec![],
+        reinstatements: vec![],
+    };
+    let v2_upg_topo_path = scratch.path().join("v2-upg-topo.json");
+    let v2_upg_omit_path = scratch.path().join("v2-upg-omit.toml");
+    write_mode(&v2_upg_topo_path, &serde_json::to_vec(&v2_upgrade_topo)?, 0o600)?;
+    write_mode(
+        &v2_upg_omit_path,
+        toml::to_string(&v2_upgrade_pol_omit)?.as_bytes(),
+        0o600,
+    )?;
+    // Omitting seat-peer's live v1 revocation MUST refuse PolicyInvalid!
+    assert_eq!(
+        compile_store(&v2_upg_topo_path, &v2_upg_omit_path, &v1_store).err(),
+        Some(AppError::PolicyInvalid)
+    );
+    // Explicit live-epoch (1) reinstatement upgrades v1_store -> directory-view/v2 cleanly!
+    let mut v2_upgrade_pol_ok = v2_upgrade_pol_omit;
+    v2_upgrade_pol_ok.reinstatements = vec![ReinstatementEntry {
+        seat: "seat-peer".to_string(),
+        expected_revocation_epoch: 1,
+    }];
+    let v2_upg_ok_path = scratch.path().join("v2-upg-ok.toml");
+    write_mode(
+        &v2_upg_ok_path,
+        toml::to_string(&v2_upgrade_pol_ok)?.as_bytes(),
+        0o600,
+    )?;
+    let upg_summary = compile_store(&v2_upg_topo_path, &v2_upg_ok_path, &v1_store)?;
+    assert_eq!(upg_summary.active_generation, 2);
+    let upgraded_lead = load_and_verify_view(&v1_store.join("principals/seat-lead/view.json"))?;
+    assert_eq!(upgraded_lead.schema, SCHEMA_DIRECTORY_VIEW_V2);
+    assert_eq!(upgraded_lead.peers.len(), 1);
+    assert_eq!(upgraded_lead.peers[0].seat, "seat-peer");
+    assert_eq!(
+        upgraded_lead.peers[0].channels,
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "@peer-v2:fleet.example".to_string(),
+        }]
+    );
+
+    // 6. Legacy v1 store delivery compatibility (unbound v1 seat with restricted supervisor
+    // MUST NOT break unrelated delivery decisions!) + mandatory `.store.lock` on Mode A readers!
+    let peer_uid = VerifiedPeerUid::from_current_process()?;
+    let my_uid = peer_uid.as_raw();
+    let v1_compat_store = scratch.path().join("legacy-v1-compat-store");
+    let v1_compat_seats = v1_compat_store.join("generations/gen-00000001/seats");
+    fs::create_dir_all(&v1_compat_seats)?;
+    fs::set_permissions(&v1_compat_store, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(
+        v1_compat_store.join("generations"),
+        fs::Permissions::from_mode(0o700),
+    )?;
+    fs::set_permissions(
+        v1_compat_store.join("generations/gen-00000001"),
+        fs::Permissions::from_mode(0o700),
+    )?;
+    fs::set_permissions(&v1_compat_seats, fs::Permissions::from_mode(0o700))?;
+
+    let v1_compat_meta = GenerationMeta {
+        schema: SCHEMA_GENERATION_META.to_string(),
+        policy_generation: 1,
+        topology_generation: 1,
+        seats: vec![
+            MetaSeatRecord {
+                id: "seat-gw".to_string(),
+                index: 0,
+                class: SeatClass::Gateway,
+                supervisor: Some("seat-root".to_string()),
+                revoked: false,
+                gateway_alias: None,
+                gateway_target: None,
+                contours: vec!["contour-core".to_string()],
+            },
+            MetaSeatRecord {
+                id: "seat-iso-a".to_string(),
+                index: 1,
+                class: SeatClass::Worker,
+                supervisor: Some("seat-root".to_string()),
+                revoked: false,
+                gateway_alias: None,
+                gateway_target: None,
+                contours: vec!["contour-core".to_string()],
+            },
+            MetaSeatRecord {
+                id: "seat-iso-b".to_string(),
+                index: 2,
+                class: SeatClass::Worker,
+                supervisor: Some("seat-root".to_string()),
+                revoked: false,
+                gateway_alias: None,
+                gateway_target: None,
+                contours: vec!["contour-core".to_string()],
+            },
+            MetaSeatRecord {
+                id: "seat-root".to_string(),
+                index: 3,
+                class: SeatClass::Operator,
+                supervisor: None,
+                revoked: false,
+                gateway_alias: None,
+                gateway_target: None,
+                contours: vec!["contour-core".to_string()],
+            },
+            MetaSeatRecord {
+                id: "seat-unbound".to_string(),
+                index: 4,
+                class: SeatClass::Lead,
+                supervisor: Some("seat-gw".to_string()),
+                revoked: false,
+                gateway_alias: None,
+                gateway_target: None,
+                contours: vec!["contour-core".to_string()],
+            },
+        ],
+        // seat-gw -> seat-root (bit 3)
+        // seat-iso-a -> seat-root (bit 3) + seat-iso-b (bit 2)
+        // seat-iso-b -> seat-root (bit 3)
+        // seat-root -> none
+        // seat-unbound -> seat-gw (bit 0) (legacy v1 restricted supervisor!)
+        raw_observe_masks: vec![0b01000, 0b01100, 0b01000, 0, 0b00001],
+        raw_message_masks: vec![0b01000, 0b01100, 0b01000, 0, 0b00001],
+        principals: vec![
+            PrincipalBinding {
+                uid: my_uid.wrapping_add(1),
+                seat: "seat-root".to_string(),
+                execution_class: ExecutionClass::Owner,
+            },
+            PrincipalBinding {
+                uid: my_uid,
+                seat: "seat-iso-a".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+            PrincipalBinding {
+                uid: my_uid.wrapping_add(2),
+                seat: "seat-iso-b".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+            PrincipalBinding {
+                uid: my_uid.wrapping_add(3),
+                seat: "seat-gw".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+        ],
+    };
+    for (seat_id, class, tb, iso, sup, peers, guide) in [
+        (
+            "seat-gw",
+            SeatClass::Gateway,
+            "os_uid_isolated",
+            true,
+            Some("seat-root"),
+            vec![],
+            "## Fleet Surroundings\nMe          seat-gw\nSupervisor  seat-root\n",
+        ),
+        (
+            "seat-iso-a",
+            SeatClass::Worker,
+            "os_uid_isolated",
+            true,
+            Some("seat-root"),
+            vec![PeerEntryV1 {
+                seat: "seat-iso-b".to_string(),
+                domains: vec![],
+                tools: vec![],
+                can_message: true,
+                readiness: Readiness::Unknown,
+            }],
+            "## Fleet Surroundings\nMe          seat-iso-a\nSupervisor  seat-root\nPeers       seat-iso-b\n",
+        ),
+        (
+            "seat-iso-b",
+            SeatClass::Worker,
+            "os_uid_isolated",
+            true,
+            Some("seat-root"),
+            vec![],
+            "## Fleet Surroundings\nMe          seat-iso-b\nSupervisor  seat-root\n",
+        ),
+        (
+            "seat-root",
+            SeatClass::Operator,
+            "owner_admin",
+            false,
+            None,
+            vec![],
+            "## Fleet Surroundings\nMe          seat-root\n",
+        ),
+        (
+            "seat-unbound",
+            SeatClass::Lead,
+            "same_uid_cooperative",
+            false,
+            Some("seat-gw"),
+            vec![],
+            "## Fleet Surroundings\nMe          seat-unbound\nSupervisor  seat-gw\n",
+        ),
+    ] {
+        let v = DirectoryViewV1 {
+            schema: SCHEMA_DIRECTORY_VIEW_V1.to_string(),
+            caller: CallerSummary {
+                seat: seat_id.to_string(),
+                class,
+                trust_boundary: tb.to_string(),
+                adversarial_isolation: iso,
+            },
+            supervisor: sup.map(str::to_string),
+            gateway: None,
+            visible_peer_count: peers.len(),
+            guide_peers_truncated: false,
+            peers,
+            guide_block: guide.to_string(),
+        };
+        write_mode(
+            &v1_compat_seats.join(format!("{seat_id}.json")),
+            &serde_json::to_vec_pretty(&v)?,
+            0o600,
+        )?;
+    }
+    write_mode(
+        &v1_compat_store.join("generations/gen-00000001/meta.json"),
+        &serde_json::to_vec(&v1_compat_meta)?,
+        0o600,
+    )?;
+    write_mode(
+        &v1_compat_store.join("generations/gen-00000001/revocations.json"),
+        &serde_json::to_vec_pretty(&v1_rev)?,
+        0o600,
+    )?;
+    write_mode(
+        &v1_compat_store.join("revocations.json"),
+        &serde_json::to_vec_pretty(&v1_rev)?,
+        0o600,
+    )?;
+    write_mode(
+        &v1_compat_store.join("current.json"),
+        &serde_json::to_vec_pretty(&v1_cur)?,
+        0o600,
+    )?;
+
+    // Missing `.store.lock` MUST cause BOTH Mode A readers to fail closed!
+    assert_eq!(
+        load_seat_from_store(&v1_compat_store, peer_uid).err(),
+        Some(AppError::InputCustody)
+    );
+    let no_lock_dec =
+        authorize_delivery_for_peer(&v1_compat_store, peer_uid, "seat-iso-b", "req-nolock");
+    assert!(!no_lock_dec.permitted);
+    assert_eq!(
+        no_lock_dec.refusal_code,
+        Some(DeliveryRefusalCode::PolicyUnavailable)
+    );
+
+    // Owner reconciliation initializes `.store.lock` under exclusive custody, normalizes
+    // seat-unbound's restricted supervisor, AND allows unrelated bound delivery decisions!
+    reconcile_store(&v1_compat_store)?;
+    assert!(v1_compat_store.join(".store.lock").is_file());
+    let compat_dec =
+        authorize_delivery_for_peer(&v1_compat_store, peer_uid, "seat-iso-b", "req-compat");
+    assert!(compat_dec.permitted);
+    assert_eq!(compat_dec.mode, Some(WireRouteMode::AskPeer));
+    let unbound_reconciled =
+        load_and_verify_view(&v1_compat_store.join("principals/seat-unbound/view.json"))?;
+    assert_eq!(unbound_reconciled.schema, SCHEMA_DIRECTORY_VIEW_V1);
+    assert!(unbound_reconciled.supervisor.is_none());
+
+    // Removing `.store.lock` on an active store fails closed immediately until reconciled
+    fs::remove_file(v1_compat_store.join(".store.lock"))?;
+    assert_eq!(
+        load_seat_from_store(&v1_compat_store, peer_uid).err(),
+        Some(AppError::InputCustody)
+    );
+    assert_eq!(
+        authorize_delivery_for_peer(&v1_compat_store, peer_uid, "seat-iso-b", "req-rmlock")
+            .refusal_code,
+        Some(DeliveryRefusalCode::PolicyUnavailable)
+    );
 
     Ok(())
 }
@@ -2340,8 +2796,9 @@ fn cp_pol_post_commit_pre_revocations_crash_consistent_snapshot()
     write_mode(&pol2_path, toml::to_string_pretty(&pol2)?.as_bytes(), 0o600)?;
     compile_store(&topo1_path, &pol2_path, &store_a)?;
 
-    // Simulate crash immediately after `current.json` switched to Gen 2,
-    // BEFORE live `revocations.json` and `principals/*/view.json` were renamed.
+    // Simulate crash immediately after Phase 1c marked affected exports `.view.pending`
+    // and Phase 2 switched `current.json` to Gen 2, BEFORE live `revocations.json` and
+    // `principals/*/view.json` were renamed.
     write_mode(&store_a.join("revocations.json"), &gen1_rev, 0o600)?;
     write_mode(
         &store_a.join("principals/seat-beta/view.json"),
@@ -2353,8 +2810,21 @@ fn cp_pol_post_commit_pre_revocations_crash_consistent_snapshot()
         &gen1_alpha_view,
         0o640,
     )?;
+    write_mode(
+        &store_a.join("principals/seat-beta/.view.pending"),
+        b"",
+        0o600,
+    )?;
+    write_mode(
+        &store_a.join("principals/seat-alpha/.view.pending"),
+        b"",
+        0o600,
+    )?;
 
-    // Even BEFORE reconcile_store runs, Mode A readers see a consistent Gen-2 snapshot!
+    // Even BEFORE reconcile_store runs:
+    // - Mode A readers see a consistent Gen-2 snapshot!
+    // - Mode B readers on affected exports FAIL CLOSED (`InputCustody`) — never serving stale Gen-1 data!
+    // - Mode B reader on unaffected `seat-root` remains readable!
     let view_alpha = load_seat_from_store(&store_a, peer)?;
     assert!(!view_alpha.peers.iter().any(|p| p.seat == "seat-beta"));
     let dec = authorize_delivery_for_peer(&store_a, peer, "seat-beta", "req-consistent");
@@ -2362,9 +2832,20 @@ fn cp_pol_post_commit_pre_revocations_crash_consistent_snapshot()
     assert_eq!(dec.bound_generation, 2);
     assert_eq!(dec.revocation_epoch, 1);
     assert_eq!(dec.refusal_code, Some(DeliveryRefusalCode::AccessDenied));
+    assert_eq!(
+        load_and_verify_view(&store_a.join("principals/seat-beta/view.json")).err(),
+        Some(AppError::InputCustody)
+    );
+    assert_eq!(
+        load_and_verify_view(&store_a.join("principals/seat-alpha/view.json")).err(),
+        Some(AppError::InputCustody)
+    );
+    assert!(load_and_verify_view(&store_a.join("principals/seat-root/view.json")).is_ok());
 
-    // Reconcile heals live revocations.json and principals/*/view.json idempotently
+    // Reconcile heals live revocations.json, updates principals/*/view.json, and clears `.view.pending`
     reconcile_store(&store_a)?;
+    assert!(!store_a.join("principals/seat-beta/.view.pending").exists());
+    assert!(!store_a.join("principals/seat-alpha/.view.pending").exists());
     let healed_ledger: RevocationLedger =
         serde_json::from_slice(&fs::read(store_a.join("revocations.json"))?)?;
     assert_eq!(healed_ledger.revocation_epoch, 1);
@@ -2375,6 +2856,32 @@ fn cp_pol_post_commit_pre_revocations_crash_consistent_snapshot()
     );
     let healed_alpha = load_and_verify_view(&store_a.join("principals/seat-alpha/view.json"))?;
     assert!(!healed_alpha.peers.iter().any(|p| p.seat == "seat-beta"));
+
+    // Interrupted `revoke_seat` simulation: crash right after marking `.view.pending` and
+    // committing `revocations.json`, BEFORE updating peer `seat-alpha/view.json`.
+    let store_rev = scratch.path().join("store-rev-crash");
+    compile_store(&topo1_path, &pol1_path, &store_rev)?;
+    let pre_rev_alpha = fs::read(store_rev.join("principals/seat-alpha/view.json"))?;
+    revoke_seat(&store_rev, "seat-beta")?;
+    write_mode(
+        &store_rev.join("principals/seat-alpha/view.json"),
+        &pre_rev_alpha,
+        0o640,
+    )?;
+    write_mode(
+        &store_rev.join("principals/seat-alpha/.view.pending"),
+        b"",
+        0o600,
+    )?;
+    assert_eq!(
+        load_and_verify_view(&store_rev.join("principals/seat-alpha/view.json")).err(),
+        Some(AppError::InputCustody)
+    );
+    reconcile_store(&store_rev)?;
+    assert!(!store_rev.join("principals/seat-alpha/.view.pending").exists());
+    let rev_healed_alpha =
+        load_and_verify_view(&store_rev.join("principals/seat-alpha/view.json"))?;
+    assert!(!rev_healed_alpha.peers.iter().any(|p| p.seat == "seat-beta"));
 
     // Case B: peer itself (seat-beta) is revoked in Gen 2 -> consistent Revoked before reconcile
     let mut pol1_b = pol1;

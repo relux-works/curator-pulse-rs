@@ -46,22 +46,27 @@ All agent commands require an explicit precomputed projection (`--view <PATH>`) 
 
 ## Consuming Communication Channels (`curator_host` vs `matrix`)
 
-Channels are purely descriptive routing metadata (`<= 4` ordered unique endpoints per seat, ordered from highest to lowest preference). `curator-pulse` performs **zero** network calls, DNS lookups, credential reads, or message sends; always authorize first with `curator-pulse route <TARGET> --view <VIEW_PATH>` (or `--store <STORE_DIR>`) and try the returned `channels` list in declared priority order:
+Channels are purely descriptive routing metadata (`<= 4` ordered unique endpoints per seat, ordered from highest to lowest preference). `curator-pulse` performs **zero** network calls, DNS lookups, credential reads, or message sends.
+
+> **Authority Boundary (`CP-DELIV-001` / `CP-DELIV-002`):** `curator-pulse route <TARGET>` is **advisory local discovery** over your verified projection — it is **NOT** authoritative delivery authorization. The delivery contour (`curator-host` / `SPEC-004` `delivery-auth/v1`) independently evaluates live kernel peer identity, active generation, and live revocations on every send. If a route lookup or live delivery ask is refused (`route_denied`, `access_denied`, `revoked`, `isolation_required`, or `delivery_rejected`), **STOP immediately**: do **NOT** retry through another transport, do **NOT** fall back to a privileged/operator channel, and do **NOT** attempt direct contact via cached endpoints.
+
+After discovering ordered `channels` from `curator-pulse route <TARGET> --view <VIEW_PATH>` (or `--store <STORE_DIR>`), try the returned endpoints in declared priority order:
 
 1. **`curator_host` (`target` is the exact owning seat execution ID):**
-   Use the local Curator Host CLI to contact a local supervised seat:
+   Use the local Curator Host CLI to enqueue a message to a local supervised seat (subject to independent Host delivery enforcement):
    ```sh
-   # Ask/question requiring reply tracking
-   curator-host enqueue --execution <TARGET> --ask "<message>"
-   # Or direct prompt delivery when appropriate
-   curator-host enqueue --execution <TARGET> --prompt "<message>"
+   curator-host enqueue --execution <TARGET> --prompt "<message>" [--id <ID> | --coalesce-key <KEY>]
+   # Or via stdin for structured/multi-line payloads:
+   curator-host enqueue --execution <TARGET> --prompt-stdin < payload.txt
    ```
 2. **`matrix` (`target` is a validated Matrix MXID `@localpart:fqdn[:port]` or Room ID `!id:fqdn[:port]`):**
-   Use Voxloom to contact a remote seat or public guest gateway lobby over Matrix:
+   Use Voxloom (zero-secret Matrix IPC client) to contact a remote seat or public guest gateway room:
    ```sh
-   voxloom send <TARGET> "<message>"
+   voxloom send <TARGET> "<message>" [--key <IDEMPOTENCY_KEY>]
+   # Prefix positional text starting with '-' using '--':
+   voxloom send <TARGET> -- "<message>"
    ```
-3. **Priority & Fallback:** Iterate `channels` in the exact order returned by `curator-pulse route`. Observe-only peers always have `channels: []` and fail `route` with `ERR route_denied`.
+3. **Priority & Observe-Only Boundaries:** Iterate `channels` strictly in the order returned by `curator-pulse route` when a transport is transiently unreachable — never to bypass a policy refusal. Observe-only peers always have `channels: []` and fail `route` with `ERR route_denied`.
 
 ## Owner & Integration Commands
 
@@ -85,7 +90,7 @@ Channels are purely descriptive routing metadata (`<= 4` ordered unique endpoint
 
 ## Exit Codes & Refusal Contract
 
-- `0`: Success (or valid typed protocol reply from `attach-provider`).
+- `0`: Success, or a valid closed typed JSON protocol reply from `attach-provider` (including `"status": "unavailable"`) or `simulate-route` (including `"authoritative": false, "permitted": false, "channels": []`).
 - `1`: Policy, custody, revocation, or route refusal (`ERR <code>` on stderr, empty stdout — e.g. `ERR access_denied`, `ERR route_denied`, `ERR revoked`, `ERR view_invalid`, `ERR input_custody`, `ERR policy_invalid`).
 - `2`: Invalid CLI invocation or forbidden flag (`ERR usage` on stderr, empty stdout).
 

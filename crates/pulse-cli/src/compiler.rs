@@ -27,6 +27,7 @@ use crate::schema::{
 };
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
+const VIEW_PENDING_MARKER: &str = ".view.pending";
 
 const EMPTY_LABEL: LabelBuf = LabelBuf {
     bytes: [0u8; MAX_LABEL_BYTES],
@@ -231,9 +232,6 @@ pub fn build_compiled_policy(
     let mut reinstatement_seats = BTreeSet::new();
     for entry in &policy.reinstatements {
         let _ = label_from_str(&entry.seat)?;
-        if !seat_index.contains_key(&entry.seat) {
-            return Err(AppError::UnknownSeatRef);
-        }
         if !reinstatement_seats.insert(entry.seat.clone()) {
             return Err(AppError::PolicyInvalid);
         }
@@ -813,8 +811,10 @@ fn has_finalized_store_history(store_dir: &DirHandle) -> Result<bool, AppError> 
 fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
     let Some(current) = load_store_current(store_dir)? else {
         // Sweep ONLY positively identified uncommitted `.tmp.*` artifacts.
-        // Never delete `revocations.json` or finalized `gen-*` history when `current.json` is absent.
+        // Never delete `revocations.json`, finalized `gen-*` history, or `.view.pending`
+        // markers when finalized history exists alongside missing `current.json`.
         sweep_uncommitted_artifacts(store_dir, None)?;
+        let has_history = has_finalized_store_history(store_dir)?;
         if store_dir.exists_entry("principals")?
             && let Ok(principals_dir) = store_dir.open_subdir("principals", false)
         {
@@ -823,7 +823,9 @@ fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
                     && let Ok(seat_dir) = principals_dir.open_subdir(&entry, false)
                 {
                     for f in seat_dir.list_entry_names()? {
-                        if f.starts_with(".view.json.tmp.") {
+                        if f.starts_with(".view.json.tmp.")
+                            || (!has_history && f == VIEW_PENDING_MARKER)
+                        {
                             let _ = seat_dir.unlink_file_if_exists(&f);
                         }
                     }
@@ -833,7 +835,7 @@ fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
             }
         }
         store_dir.sync_dir()?;
-        if has_finalized_store_history(store_dir)? {
+        if has_history {
             return Err(AppError::InputCustody);
         }
         return Ok(());
@@ -913,6 +915,10 @@ fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
         if needs_write {
             seat_dir.write_file_atomic("view.json", &expected_bytes, 0o640)?;
         }
+        if seat_dir.exists_entry(VIEW_PENDING_MARKER)? {
+            seat_dir.unlink_file_if_exists(VIEW_PENDING_MARKER)?;
+            seat_dir.sync_dir()?;
+        }
     }
 
     for entry in principals_dir.list_entry_names()? {
@@ -965,7 +971,7 @@ pub fn compile_store(
         load_revocation_ledger(&store_dir)?
     };
 
-    let (prior_epoch, prior_revoked) = if let Some(ledger) = prior_ledger {
+    let (prior_epoch, prior_revoked, next_revoked_seats) = if let Some(ledger) = prior_ledger {
         let mut reinstate_map: BTreeMap<&str, u64> = BTreeMap::new();
         for entry in &compiled.reinstatements {
             reinstate_map.insert(entry.seat.as_str(), entry.expected_revocation_epoch);
@@ -975,6 +981,11 @@ pub fn compile_store(
         let prior_revoked_set: BTreeSet<&str> =
             ledger.revoked_seats.iter().map(String::as_str).collect();
 
+        for (&seat, &expected_epoch) in &reinstate_map {
+            if !prior_revoked_set.contains(seat) || expected_epoch != ledger.revocation_epoch {
+                return Err(AppError::PolicyInvalid);
+            }
+        }
         for seat in &ledger.revoked_seats {
             if compiled.seat_index.contains_key(seat)
                 && !compiled_revoked_set.contains(seat.as_str())
@@ -985,19 +996,30 @@ pub fn compile_store(
                 }
             }
         }
-        for (&seat, &expected_epoch) in &reinstate_map {
-            if !prior_revoked_set.contains(seat) || expected_epoch != ledger.revocation_epoch {
-                return Err(AppError::PolicyInvalid);
+
+        // Preserve ALL outstanding prior revocations independently of topology
+        // membership unless explicitly reinstated against the live epoch.
+        let mut merged_revoked = BTreeSet::new();
+        for seat in &ledger.revoked_seats {
+            if !reinstate_map.contains_key(seat.as_str()) {
+                merged_revoked.insert(seat.clone());
             }
         }
-        (ledger.revocation_epoch, ledger.revoked_seats)
+        for seat in &compiled.revoked_seats {
+            merged_revoked.insert(seat.clone());
+        }
+        (
+            ledger.revocation_epoch,
+            ledger.revoked_seats,
+            merged_revoked.into_iter().collect::<Vec<String>>(),
+        )
     } else {
         if !compiled.reinstatements.is_empty() {
             return Err(AppError::PolicyInvalid);
         }
-        (0, Vec::new())
+        (0, Vec::new(), compiled.revoked_seats.clone())
     };
-    let next_epoch = if prior_revoked != compiled.revoked_seats {
+    let next_epoch = if prior_revoked != next_revoked_seats {
         prior_epoch.saturating_add(1)
     } else {
         prior_epoch
@@ -1005,7 +1027,7 @@ pub fn compile_store(
     let next_ledger = RevocationLedger {
         schema: SCHEMA_REVOCATIONS.to_string(),
         revocation_epoch: next_epoch,
-        revoked_seats: compiled.revoked_seats.clone(),
+        revoked_seats: next_revoked_seats.clone(),
     };
     let ledger_bytes =
         serde_json::to_vec_pretty(&next_ledger).map_err(|_| AppError::AtomicPublishFailed)?;
@@ -1084,16 +1106,25 @@ pub fn compile_store(
 
     let tmp_rev_name = format!(".revocations.json.tmp.{pid}.{seq}");
     let tmp_cur_name = format!(".current.json.tmp.{pid}.{seq}");
-    let mut staged_views: Vec<(String, String, bool)> = Vec::with_capacity(compiled.seats.len());
+    // (seat_id, tmp_view_name, created_dir, existing_view_changes)
+    let mut staged_views: Vec<(String, String, bool, bool)> =
+        Vec::with_capacity(compiled.seats.len());
+    let mut new_seat_ids: BTreeSet<String> = BTreeSet::new();
 
     let stage_all_result = (|| -> Result<(), AppError> {
         for seat in &compiled.seats {
+            new_seat_ids.insert(seat.id.clone());
             let existed_before = principals_dir.exists_entry(&seat.id)?;
             let seat_dir = principals_dir.ensure_subdir(&seat.id, 0o700, false)?;
             let tmp_view = format!(".view.json.tmp.{pid}.{seq}");
             let bytes = serialize_seat_artifact(seat)?;
+            let view_changed =
+                match seat_dir.read_file_bounded("view.json", MAX_POLICY_FILE_BYTES, false) {
+                    Ok(existing) => existing != bytes,
+                    Err(_) => true,
+                };
             seat_dir.stage_file_synced(&tmp_view, &bytes, 0o640)?;
-            staged_views.push((seat.id.clone(), tmp_view, !existed_before));
+            staged_views.push((seat.id.clone(), tmp_view, !existed_before, view_changed));
         }
 
         store_dir.stage_file_synced(&tmp_rev_name, &ledger_bytes, 0o600)?;
@@ -1112,7 +1143,7 @@ pub fn compile_store(
     if let Err(err) = stage_all_result {
         let _ = store_dir.unlink_file_if_exists(&tmp_cur_name);
         let _ = store_dir.unlink_file_if_exists(&tmp_rev_name);
-        for (seat_id, tmp_view, created_dir) in &staged_views {
+        for (seat_id, tmp_view, created_dir, _) in &staged_views {
             if let Ok(seat_dir) = principals_dir.open_subdir(seat_id, false) {
                 let _ = seat_dir.unlink_file_if_exists(tmp_view);
             }
@@ -1133,7 +1164,7 @@ pub fn compile_store(
         if let Err(err) = store_dir.rename_entry(&tmp_rev_name, "revocations.json") {
             let _ = store_dir.unlink_file_if_exists(&tmp_cur_name);
             let _ = store_dir.unlink_file_if_exists(&tmp_rev_name);
-            for (seat_id, tmp_view, created_dir) in &staged_views {
+            for (seat_id, tmp_view, created_dir, _) in &staged_views {
                 if let Ok(seat_dir) = principals_dir.open_subdir(seat_id, false) {
                     let _ = seat_dir.unlink_file_if_exists(tmp_view);
                 }
@@ -1149,18 +1180,71 @@ pub fn compile_store(
         false
     };
 
-    // Phase 2: SINGLE AUTHORITATIVE COMMIT POINT (`rename_entry_no_sync` of `current.json`).
-    // Roll back ONLY if `renameat` itself fails; once `renameat` succeeds, the new
-    // generation is live-referenced by `current.json` and MUST NEVER be deleted even
-    // if a subsequent durability `fsync` or activation step fails.
-    if let Err(err) = store_dir.rename_entry_no_sync(&tmp_cur_name, "current.json") {
+    // Phase 1c: Durably mark every affected or removed managed export with `.view.pending`
+    // immediately before the authoritative `current.json` switch so any crash or interruption
+    // across the commit/activation window causes Mode B readers to fail closed until reconciled.
+    let mut pending_marked: Vec<String> = Vec::new();
+    let mark_pending_result = (|| -> Result<(), AppError> {
+        for (seat_id, _, created_dir, view_changed) in &staged_views {
+            if *view_changed && !*created_dir {
+                let seat_dir = principals_dir.open_subdir(seat_id, false)?;
+                seat_dir.write_file_atomic(VIEW_PENDING_MARKER, b"", 0o600)?;
+                pending_marked.push(seat_id.clone());
+            }
+        }
+        for removed in prior_seats.difference(&new_seat_ids) {
+            if principals_dir.is_subdir_entry(removed).unwrap_or(false) {
+                let old_dir = principals_dir.open_subdir(removed, false)?;
+                old_dir.write_file_atomic(VIEW_PENDING_MARKER, b"", 0o600)?;
+                pending_marked.push(removed.clone());
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = mark_pending_result {
+        for seat_id in &pending_marked {
+            if let Ok(seat_dir) = principals_dir.open_subdir(seat_id, false) {
+                let _ = seat_dir.unlink_file_if_exists(VIEW_PENDING_MARKER);
+                let _ = seat_dir.sync_dir();
+            }
+        }
         let _ = store_dir.unlink_file_if_exists(&tmp_cur_name);
         if pre_installed_rev {
             let _ = store_dir.unlink_file_if_exists("revocations.json");
         } else {
             let _ = store_dir.unlink_file_if_exists(&tmp_rev_name);
         }
-        for (seat_id, tmp_view, created_dir) in &staged_views {
+        for (seat_id, tmp_view, created_dir, _) in &staged_views {
+            if let Ok(seat_dir) = principals_dir.open_subdir(seat_id, false) {
+                let _ = seat_dir.unlink_file_if_exists(tmp_view);
+            }
+            if *created_dir {
+                let _ = principals_dir.rmdir_if_empty(seat_id);
+            }
+        }
+        let _ = gens_dir.remove_dir_recursive(&final_gen_name);
+        return Err(err);
+    }
+
+    // Phase 2: SINGLE AUTHORITATIVE COMMIT POINT (`rename_entry_no_sync` of `current.json`).
+    // Roll back ONLY if `renameat` itself fails; once `renameat` succeeds, the new
+    // generation is live-referenced by `current.json` and MUST NEVER be deleted even
+    // if a subsequent durability `fsync` or activation step fails.
+    if let Err(err) = store_dir.rename_entry_no_sync(&tmp_cur_name, "current.json") {
+        for seat_id in &pending_marked {
+            if let Ok(seat_dir) = principals_dir.open_subdir(seat_id, false) {
+                let _ = seat_dir.unlink_file_if_exists(VIEW_PENDING_MARKER);
+                let _ = seat_dir.sync_dir();
+            }
+        }
+        let _ = store_dir.unlink_file_if_exists(&tmp_cur_name);
+        if pre_installed_rev {
+            let _ = store_dir.unlink_file_if_exists("revocations.json");
+        } else {
+            let _ = store_dir.unlink_file_if_exists(&tmp_rev_name);
+        }
+        for (seat_id, tmp_view, created_dir, _) in &staged_views {
             if let Ok(seat_dir) = principals_dir.open_subdir(seat_id, false) {
                 let _ = seat_dir.unlink_file_if_exists(tmp_view);
             }
@@ -1179,16 +1263,24 @@ pub fn compile_store(
         store_dir.rename_entry(&tmp_rev_name, "revocations.json")?;
     }
 
-    let mut new_seats = BTreeSet::new();
-    for (seat_id, tmp_view, _) in &staged_views {
-        new_seats.insert(seat_id.clone());
+    for (seat_id, tmp_view, _, view_changed) in &staged_views {
         let seat_dir = principals_dir.open_subdir(seat_id, false)?;
-        seat_dir.rename_entry(tmp_view, "view.json")?;
+        if *view_changed {
+            seat_dir.rename_entry(tmp_view, "view.json")?;
+            if seat_dir.exists_entry(VIEW_PENDING_MARKER)? {
+                seat_dir.unlink_file_if_exists(VIEW_PENDING_MARKER)?;
+                seat_dir.sync_dir()?;
+            }
+        } else {
+            seat_dir.unlink_file_if_exists(tmp_view)?;
+        }
     }
 
-    for removed in prior_seats.difference(&new_seats) {
+    for removed in prior_seats.difference(&new_seat_ids) {
         if let Ok(old_dir) = principals_dir.open_subdir(removed, false) {
             let _ = old_dir.unlink_file_if_exists("view.json");
+            let _ = old_dir.unlink_file_if_exists(VIEW_PENDING_MARKER);
+            let _ = old_dir.sync_dir();
             drop(old_dir);
             let _ = principals_dir.rmdir_if_empty(removed);
         }
@@ -1199,7 +1291,7 @@ pub fn compile_store(
         status: "ok",
         active_generation: compiled.policy_generation,
         seat_count: compiled.seats.len(),
-        revoked_count: compiled.revoked_seats.len(),
+        revoked_count: next_revoked_seats.len(),
     })
 }
 
@@ -1246,21 +1338,21 @@ pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, Ap
     };
     let ledger_bytes =
         serde_json::to_vec_pretty(&next_ledger).map_err(|_| AppError::AtomicPublishFailed)?;
-    store_dir.write_file_atomic("revocations.json", &ledger_bytes, 0o600)?;
 
     let principals_dir = store_dir.ensure_subdir("principals", 0o700, false)?;
-    let seat_dir = principals_dir.ensure_subdir(seat, 0o700, false)?;
     let tombstone = DirectoryRevoked {
         schema: SCHEMA_DIRECTORY_REVOKED.to_string(),
         seat: seat.to_string(),
     };
     let tomb_bytes =
         serde_json::to_vec_pretty(&tombstone).map_err(|_| AppError::AtomicPublishFailed)?;
-    seat_dir.write_file_atomic("view.json", &tomb_bytes, 0o640)?;
 
+    // Precompute every affected managed export BEFORE mutating `revocations.json`.
     let gens_dir = store_dir.open_subdir("generations", true)?;
     let active_dir = gens_dir.open_subdir(&current.generation_dir, true)?;
     let seats_dir = active_dir.open_subdir("seats", true)?;
+    let mut updates: Vec<(String, Vec<u8>)> = Vec::new();
+    updates.push((seat.to_string(), tomb_bytes));
     for rec in &meta.seats {
         if rec.revoked || revoked_set.contains(&rec.id) {
             continue;
@@ -1279,7 +1371,45 @@ pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, Ap
         let filtered = filter_cooperative_restricted_into_view(filtered_rev, &meta, rec)?;
         let updated_bytes = serialize_directory_view_preserving_version(&filtered)?;
         let peer_dir = principals_dir.ensure_subdir(&rec.id, 0o700, false)?;
-        peer_dir.write_file_atomic("view.json", &updated_bytes, 0o640)?;
+        let changed = match peer_dir.read_file_bounded("view.json", MAX_POLICY_FILE_BYTES, false) {
+            Ok(existing) => existing != updated_bytes,
+            Err(_) => true,
+        };
+        if changed {
+            updates.push((rec.id.clone(), updated_bytes));
+        }
+    }
+
+    // Durably mark every affected export `.view.pending` BEFORE writing `revocations.json`
+    // so an interrupted revocation fails closed for Mode B readers until reconciled.
+    let mut marked: Vec<String> = Vec::new();
+    let mark_res = (|| -> Result<(), AppError> {
+        for (seat_id, _) in &updates {
+            let sdir = principals_dir.ensure_subdir(seat_id, 0o700, false)?;
+            sdir.write_file_atomic(VIEW_PENDING_MARKER, b"", 0o600)?;
+            marked.push(seat_id.clone());
+        }
+        Ok(())
+    })();
+    if let Err(err) = mark_res {
+        for seat_id in &marked {
+            if let Ok(sdir) = principals_dir.open_subdir(seat_id, false) {
+                let _ = sdir.unlink_file_if_exists(VIEW_PENDING_MARKER);
+                let _ = sdir.sync_dir();
+            }
+        }
+        return Err(err);
+    }
+
+    store_dir.write_file_atomic("revocations.json", &ledger_bytes, 0o600)?;
+
+    for (seat_id, bytes) in &updates {
+        let sdir = principals_dir.ensure_subdir(seat_id, 0o700, false)?;
+        sdir.write_file_atomic("view.json", bytes, 0o640)?;
+        if sdir.exists_entry(VIEW_PENDING_MARKER)? {
+            sdir.unlink_file_if_exists(VIEW_PENDING_MARKER)?;
+            sdir.sync_dir()?;
+        }
     }
     principals_dir.sync_dir()?;
 
@@ -1657,7 +1787,7 @@ pub fn load_seat_from_store(
     peer: VerifiedPeerUid,
 ) -> Result<DirectoryView, AppError> {
     let store_dir = DirHandle::open_existing(store_path, true)?;
-    let _shared_lock = store_dir.lock_shared_if_exists(".store.lock")?;
+    let _shared_lock = store_dir.lock_shared_required(".store.lock")?;
     let Some(current) = load_store_current(&store_dir)? else {
         return Err(AppError::InputCustody);
     };
@@ -1798,6 +1928,24 @@ fn rebuild_graph_from_meta(meta: &GenerationMeta) -> Result<(PolicyGraph, BTreeM
         }
         let caller_contours: BTreeSet<&str> =
             caller_rec.contours.iter().map(String::as_str).collect();
+        if supervisors[from_i] != NO_SEAT {
+            let sup_rec = &meta.seats[usize::from(supervisors[from_i])];
+            let sup_contours: BTreeSet<&str> =
+                sup_rec.contours.iter().map(String::as_str).collect();
+            let sup_isolated = seat_principal
+                .get(sup_rec.id.as_str())
+                .is_some_and(|p| p.execution_class.adversarial_isolation());
+            if is_restricted_for_cooperative_seat(
+                caller_rec.class,
+                caller_binding,
+                &caller_contours,
+                &sup_contours,
+                sup_rec.class,
+                sup_isolated,
+            ) {
+                supervisors[from_i] = NO_SEAT;
+            }
+        }
         for to_idx in 0..seat_count {
             let obs_set = has_bit(raw_obs, to_idx);
             let msg_set = has_bit(raw_msg, to_idx);
@@ -1884,7 +2032,7 @@ pub fn authorize_delivery_for_peer(
             DeliveryRefusalCode::PolicyUnavailable,
         );
     };
-    let Ok(_shared_lock) = store_dir.lock_shared_if_exists(".store.lock") else {
+    let Ok(_shared_lock) = store_dir.lock_shared_required(".store.lock") else {
         return deny_delivery(
             None,
             target,

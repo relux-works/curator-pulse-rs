@@ -403,15 +403,11 @@ impl DirHandle {
     }
 
     #[allow(unsafe_code)]
-    pub fn lock_shared_if_exists(&self, lock_name: &str) -> Result<Option<OwnedFd>, AppError> {
+    pub fn lock_shared_required(&self, lock_name: &str) -> Result<OwnedFd, AppError> {
         let comp = validate_single_component(lock_name)?;
         let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
         let fd = unsafe { libc::openat(self.fd.as_raw_fd(), comp.as_ptr(), flags) };
         if fd < 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::ENOENT) {
-                return Ok(None);
-            }
             return Err(AppError::InputCustody);
         }
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
@@ -420,7 +416,7 @@ impl DirHandle {
         if unsafe { libc::flock(owned.as_raw_fd(), libc::LOCK_SH) } != 0 {
             return Err(AppError::InputCustody);
         }
-        Ok(Some(owned))
+        Ok(owned)
     }
 
     pub fn exists_entry(&self, name: &str) -> Result<bool, AppError> {
@@ -625,14 +621,17 @@ pub fn read_regular_file_anchored(
     max_bytes: usize,
     require_owner_only: bool,
 ) -> Result<Vec<u8>, AppError> {
-    read_regular_file_anchored_inner(path, max_bytes, require_owner_only, false)
+    read_regular_file_anchored_inner(path, max_bytes, require_owner_only, false, false)
 }
 
-/// Read a per-principal `directory-view/v1` file using continuous descriptor-anchored
-/// traversal, rejecting symlinks, hardlinks, FIFOs, world-accessible files (`0644`),
-/// and world-accessible immediate parent directories (`0755`).
+/// Read a per-principal `directory-view/v2` (or `v1`) file using continuous
+/// descriptor-anchored traversal, rejecting symlinks, hardlinks, FIFOs,
+/// world-accessible files (`0644`), world-accessible immediate parent
+/// directories (`0755`), and any in-flight or interrupted managed export
+/// marked by `.view.pending` (checked before and after reading alongside
+/// inode stability).
 pub fn read_view_file_anchored(path: &Path, max_bytes: usize) -> Result<Vec<u8>, AppError> {
-    read_regular_file_anchored_inner(path, max_bytes, false, true)
+    read_regular_file_anchored_inner(path, max_bytes, false, true, true)
 }
 
 fn read_regular_file_anchored_inner(
@@ -640,6 +639,7 @@ fn read_regular_file_anchored_inner(
     max_bytes: usize,
     require_owner_only: bool,
     forbid_world_access: bool,
+    fail_closed_if_pending: bool,
 ) -> Result<Vec<u8>, AppError> {
     let (is_absolute, mut parts) = parse_path_components(path)?;
     let Some(file_name) = parts.pop() else {
@@ -664,6 +664,11 @@ fn read_regular_file_anchored_inner(
             cur = next;
         }
     }
+    if fail_closed_if_pending
+        && fstatat_nofollow_opt(cur.as_raw_fd(), c".view.pending")?.is_some()
+    {
+        return Err(AppError::InputCustody);
+    }
     let owned = openat_reg_nofollow(cur.as_raw_fd(), &file_name)?;
     let st = fstat_fd(owned.as_raw_fd())?;
     check_reg_stat(&st, require_owner_only, forbid_world_access)?;
@@ -682,6 +687,15 @@ fn read_regular_file_anchored_inner(
         .map_err(|_| AppError::InputCustody)?;
     if buf.len() > max_bytes {
         return Err(AppError::InputTooLarge);
+    }
+    if fail_closed_if_pending {
+        if fstatat_nofollow_opt(cur.as_raw_fd(), c".view.pending")?.is_some() {
+            return Err(AppError::InputCustody);
+        }
+        let after_st = fstatat_nofollow(cur.as_raw_fd(), &file_name)?;
+        if after_st.st_dev != st.st_dev || after_st.st_ino != st.st_ino {
+            return Err(AppError::InputCustody);
+        }
     }
     Ok(buf)
 }

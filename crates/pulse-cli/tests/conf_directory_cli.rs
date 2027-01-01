@@ -603,6 +603,38 @@ fn cp_view_002_spec025_attach_provider_slot_directory_parity()
     assert!(parsed_bad_ch.env.is_empty());
     assert!(!parsed_bad_ch.ingress);
 
+    // 2c-store. Equivalent negative malformed-channel non-echo assertion via `params.store`
+    let tampered_store_seat = store_b.join("generations/gen-00000001/seats/seat-alpha.json");
+    let orig_store_seat_bytes = fs::read(&tampered_store_seat)?;
+    let mut bad_store_val: serde_json::Value = serde_json::from_slice(&orig_store_seat_bytes)?;
+    bad_store_val["supervisor_channels"] = serde_json::json!([
+        {"kind": "matrix", "target": "@store-leak-sentinel:127.0.0.1"}
+    ]);
+    write_mode(
+        &tampered_store_seat,
+        &serde_json::to_vec(&bad_store_val)?,
+        0o600,
+    )?;
+    let out_bad_store_ch = invoke_attach(&serde_json::to_vec(&prep_store_req)?)?;
+    // Restore original store view file immediately after invoking attach-provider
+    write_mode(&tampered_store_seat, &orig_store_seat_bytes, 0o600)?;
+    assert!(out_bad_store_ch.status.success());
+    let bad_store_stdout = String::from_utf8_lossy(&out_bad_store_ch.stdout);
+    let bad_store_stderr = String::from_utf8_lossy(&out_bad_store_ch.stderr);
+    assert!(!bad_store_stdout.contains("store-leak-sentinel"));
+    assert!(!bad_store_stdout.contains("127.0.0.1"));
+    assert!(!bad_store_stderr.contains("store-leak-sentinel"));
+    assert!(!bad_store_stderr.contains("127.0.0.1"));
+    let parsed_bad_store: AttachmentResponse = serde_json::from_slice(&out_bad_store_ch.stdout)?;
+    parsed_bad_store.validate()?;
+    assert_eq!(parsed_bad_store.status, AttachmentStatus::Unavailable);
+    assert_eq!(
+        parsed_bad_store.error.as_ref().map(|d| d.code.as_str()),
+        Some("custody_failed")
+    );
+    assert!(parsed_bad_store.env.is_empty());
+    assert!(!parsed_bad_store.ingress);
+
     // 2d. Legacy directory-view/v1 accepted cleanly by attach-provider
     let alpha_parsed: DirectoryView = serde_json::from_slice(&fs::read(&alpha_view)?)?;
     let mut alpha_v1 = DirectoryViewV1::from_view(&alpha_parsed);
