@@ -1,8 +1,8 @@
 # CONF-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 & CLI Conformance Suite
 
-<!-- spec-sync: key=CONF-003 type=conformance state=accepted rev_no=2 rev_id=rev_ru2kv53xwofl5ux2np7qfm5phm -->
+<!-- spec-sync: key=CONF-003 type=conformance state=accepted rev_no=3 rev_id=rev_oh6k2ttq6wzwv5citcrkfa524y -->
 
-> **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Revision:** `r2` (`rev_ru2kv53xwofl5ux2np7qfm5phm`)
+> **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r3` (`rev_oh6k2ttq6wzwv5citcrkfa524y`)
 > **Grounded On:** [SPEC-003](./SPEC-003.md)
 
 ## 1. Abstract, Scope & Non-Goals

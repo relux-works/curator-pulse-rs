@@ -1,6 +1,6 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `121`
+- **Board Sequence (`board_seq`):** `123`
 - **Published Nodes:** `13` (`21` support edges)
 
 ## Table of Contents
@@ -1022,7 +1022,7 @@ Covers 100% of `CP-AUTH-001`–`CP-AUTH-004`.
 
 ### CONF-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 & CLI Conformance Suite
 
-- **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `6` · **Revision:** `r2` (`rev_ru2kv53xwofl5ux2np7qfm5phm`)
+- **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `6` · **Revision:** `r3` (`rev_oh6k2ttq6wzwv5citcrkfa524y`)
 - **Grounded On:** `SPEC-003`
 
 ## 1. Abstract, Scope & Non-Goals
