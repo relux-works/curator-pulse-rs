@@ -3,7 +3,7 @@
 > Generated specification snapshot from published knowledge nodes (accepted, superseded, deprecated, retired). Do not hand-edit; regenerate from the source knowledge board.
 
 - **Project:** `Curator Pulse RS`
-- **Board Sequence (`board_seq`):** `173`
+- **Board Sequence (`board_seq`):** `175`
 - **Published Nodes:** `13` (`21` epistemic edges)
 - **Artifacts:** [SPEC-COMPILED.md](./SPEC-COMPILED.md) · [spec-graph.json](./spec-graph.json) · `./specs/<KEY>.md`
 
@@ -19,7 +19,7 @@
 | [SPEC-001](./specs/SPEC-001.md) | `spec` | `accepted` | `supported` | r6 (`rev_tb5kt53cg4ytlfco7m2dq66ogu`) | SPEC-001: Topology Input, Owner-Held TOML Policy, Landlords, Preferred Channels, Publication & Revocation |
 | [SPEC-002](./specs/SPEC-002.md) | `spec` | `accepted` | `supported` | r4 (`rev_gcwtzgunnw33omt6jqfm2jxv7y`) | SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation |
 | [SPEC-003](./specs/SPEC-003.md) | `spec` | `accepted` | `supported` | r6 (`rev_ooksrg7ouidzign2ps2dyo26g4`) | SPEC-003: directory-view/v3 (v1/v2 Triple-Reader), Landlords, Preferred Channels, SPEC-025, Guide & CLI |
-| [SPEC-004](./specs/SPEC-004.md) | `spec` | `accepted` | `unsupported` | r5 (`rev_egzlldluii4fg7xpatzjosxyci`) | SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets |
+| [SPEC-004](./specs/SPEC-004.md) | `spec` | `accepted` | `supported` | r6 (`rev_ggd5bw32ky2e74r2vesptyqxi4`) | SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets |
 | [CONF-001](./specs/CONF-001.md) | `conformance` | `accepted` | `supported` | r4 (`rev_gdq3nwz55xaby3qfwvi34oqksy`) | CONF-001: 64x64 Matrix, Landlords, Preferred Channels, Noninterference & Revocation Conformance Suite |
 | [CONF-002](./specs/CONF-002.md) | `conformance` | `accepted` | `supported` | r4 (`rev_p6v6tfmufwdmstkqotpzrs4t5q`) | CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite |
 | [CONF-003](./specs/CONF-003.md) | `conformance` | `accepted` | `supported` | r5 (`rev_xnoj57jh3fyfppvx33mgxjm4ha`) | CONF-003: directory-view/v3 (v1/v2 Triple-Reader), Landlords, Preferred Channels, SPEC-025 & CLI Conformance Suite |

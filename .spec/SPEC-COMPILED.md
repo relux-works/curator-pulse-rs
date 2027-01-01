@@ -1,6 +1,6 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `173`
+- **Board Sequence (`board_seq`):** `175`
 - **Published Nodes:** `13` (`21` support edges)
 
 ## Table of Contents
@@ -879,7 +879,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ### SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets
 
-- **Key:** `SPEC-004` · **Type:** `spec` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `6` · **Revision:** `r5` (`rev_egzlldluii4fg7xpatzjosxyci`)
+- **Key:** `SPEC-004` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `6` · **Revision:** `r6` (`rev_ggd5bw32ky2e74r2vesptyqxi4`)
 - **Grounded On:** `FSPEC-003`, `SPEC-002`, `SPEC-003`
 - **Supports:** `CONF-004`
 
