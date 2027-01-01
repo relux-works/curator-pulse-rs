@@ -1,5 +1,5 @@
 {
-  "board_seq": 108,
+  "board_seq": 112,
   "edges": [
     {
       "kind": "supports",
@@ -197,11 +197,11 @@
       "entity_id": "ent_kb5vdr4u5gpc3dhueyzihkw5yq",
       "file": "specs/SPEC-003.md",
       "key": "SPEC-003",
-      "rev_id": "rev_4imfak3cozxr63hpy7k66xmgeq",
-      "rev_no": 1,
+      "rev_id": "rev_3o3ptjmuooyos5v3beqm2oyx3m",
+      "rev_no": 3,
       "state": "accepted",
-      "support_state": "unsupported",
-      "title": "SPEC-003: directory-view/v1, Strict SPEC-025 slot=directory Integration, Guide Rendering & Standalone CLI",
+      "support_state": "supported",
+      "title": "SPEC-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 Integration, Guide & CLI",
       "type": "spec"
     },
     {
