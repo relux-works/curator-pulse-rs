@@ -1493,14 +1493,28 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
     let guest_raw = fs::read_to_string(store_path.join("principals/seat-guest/view.json"))?;
     assert!(!guest_raw.contains("!public-lobby:gateway.example"));
 
-    // Un-reparented replacement compile fails cleanly without undoing revocation
-    let mut bad_pol2 = pol1.clone();
-    bad_pol2.policy_generation = 2;
-    bad_pol2.revoked = vec![
+    // Un-reparented replacement compile fails cleanly without undoing revocation:
+    // (a) active guest referencing revoked gateway refuses GuestDirectGrantForbidden
+    let mut bad_pol2_gw = pol1.clone();
+    bad_pol2_gw.policy_generation = 2;
+    bad_pol2_gw.revoked = vec![
         "seat-alpha".to_string(),
         "seat-gw".to_string(),
         "seat-peer".to_string(),
     ];
+    let bad_pol2_gw_path = scratch.path().join("bad-pol2-gw.toml");
+    write_mode(
+        &bad_pol2_gw_path,
+        toml::to_string(&bad_pol2_gw)?.as_bytes(),
+        0o600,
+    )?;
+    assert_eq!(
+        compile_store(&topo1_path, &bad_pol2_gw_path, &store_path).err(),
+        Some(AppError::GuestDirectGrantForbidden)
+    );
+    // (b) revoking guest too leaves active seat-beta pointing to revoked supervisor seat-alpha -> SupervisorNotAuthorized
+    let mut bad_pol2 = bad_pol2_gw.clone();
+    bad_pol2.revoked.push("seat-guest".to_string());
     let bad_pol2_path = scratch.path().join("bad-pol2.toml");
     write_mode(&bad_pol2_path, toml::to_string(&bad_pol2)?.as_bytes(), 0o600)?;
     assert_eq!(
