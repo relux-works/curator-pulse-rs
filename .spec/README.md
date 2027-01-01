@@ -3,7 +3,7 @@
 > Generated specification snapshot from published knowledge nodes (accepted, superseded, deprecated, retired). Do not hand-edit; regenerate from the source knowledge board.
 
 - **Project:** `Curator Pulse RS`
-- **Board Sequence (`board_seq`):** `165`
+- **Board Sequence (`board_seq`):** `167`
 - **Published Nodes:** `13` (`21` epistemic edges)
 - **Artifacts:** [SPEC-COMPILED.md](./SPEC-COMPILED.md) · [spec-graph.json](./spec-graph.json) · `./specs/<KEY>.md`
 
@@ -17,7 +17,7 @@
 | [FSPEC-003](./specs/FSPEC-003.md) | `fspec` | `accepted` | `supported` | r2 (`rev_rz5s25au7ulmqhryfypvkj5qji`) | FSPEC-003: Pure Core Directed Routing, Guest Isolation, Local Refinement & Safe Landlord Guide Rendering |
 | [PROOF-001](./specs/PROOF-001.md) | `proof` | `accepted` | `supported` | r2 (`rev_u3d7hgslh4pah5uzntb54ug5p4`) | PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003, 18 Theorems) |
 | [SPEC-001](./specs/SPEC-001.md) | `spec` | `accepted` | `supported` | r6 (`rev_tb5kt53cg4ytlfco7m2dq66ogu`) | SPEC-001: Topology Input, Owner-Held TOML Policy, Landlords, Preferred Channels, Publication & Revocation |
-| [SPEC-002](./specs/SPEC-002.md) | `spec` | `accepted` | `unsupported` | r3 (`rev_r56dg232yp3sezfew4kyzxvok4`) | SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation |
+| [SPEC-002](./specs/SPEC-002.md) | `spec` | `accepted` | `supported` | r4 (`rev_gcwtzgunnw33omt6jqfm2jxv7y`) | SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation |
 | [SPEC-003](./specs/SPEC-003.md) | `spec` | `accepted` | `unsupported` | r5 (`rev_brsuaoe2goiopegdf45soudwue`) | SPEC-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 Integration, Guide & CLI |
 | [SPEC-004](./specs/SPEC-004.md) | `spec` | `accepted` | `unsupported` | r5 (`rev_egzlldluii4fg7xpatzjosxyci`) | SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets |
 | [CONF-001](./specs/CONF-001.md) | `conformance` | `accepted` | `supported` | r4 (`rev_gdq3nwz55xaby3qfwvi34oqksy`) | CONF-001: 64x64 Matrix, Landlords, Preferred Channels, Noninterference & Revocation Conformance Suite |

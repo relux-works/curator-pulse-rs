@@ -1,8 +1,8 @@
 # SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation
 
-<!-- spec-sync: key=SPEC-002 type=spec state=accepted rev_no=3 rev_id=rev_r56dg232yp3sezfew4kyzxvok4 -->
+<!-- spec-sync: key=SPEC-002 type=spec state=accepted rev_no=4 rev_id=rev_gcwtzgunnw33omt6jqfm2jxv7y -->
 
-> **Key:** `SPEC-002` · **Type:** `spec` · **State:** `accepted` · **Support:** `unsupported` · **Revision:** `r3` (`rev_r56dg232yp3sezfew4kyzxvok4`)
+> **Key:** `SPEC-002` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_gcwtzgunnw33omt6jqfm2jxv7y`)
 > **Grounded On:** [FSPEC-001](./FSPEC-001.md), [SPEC-001](./SPEC-001.md)
 > **Supports:** [CONF-002](./CONF-002.md), [SPEC-003](./SPEC-003.md), [SPEC-004](./SPEC-004.md)
 
