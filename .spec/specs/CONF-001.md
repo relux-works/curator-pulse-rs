@@ -1,13 +1,13 @@
-# CONF-001: 64x64 Authorization & Channel Matrix, Noninterference, Policy & Revocation Conformance Suite
+<!-- spec-sync: key=CONF-001 type=conformance state=accepted rev_no=4 rev_id=rev_gdq3nwz55xaby3qfwvi34oqksy -->
 
-<!-- spec-sync: key=CONF-001 type=conformance state=accepted rev_no=3 rev_id=rev_ekl5nmvelgrgdhp4ndnto6j7z4 -->
-
-> **Key:** `CONF-001` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Revision:** `r3` (`rev_ekl5nmvelgrgdhp4ndnto6j7z4`)
+> **Key:** `CONF-001` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_gdq3nwz55xaby3qfwvi34oqksy`)
 > **Grounded On:** [SPEC-001](./SPEC-001.md)
+
+# CONF-001: 64x64 Matrix, Landlords, Preferred Channels, Noninterference & Revocation Conformance Suite
 
 ## 1. Abstract, Scope & Non-Goals
 
-Executable conformance vector suite (`CONF-001`) verifying `SPEC-001` (`CP-POL-001`–`CP-POL-005`): `topology-export/v1` and `pulse-policy/v1` strict parsing including closed communication channels (`curator_host` | `matrix`), complete 64×64 authorization and channel-projection matrix verification, differential re-indexed hidden-graph and channel noninterference across opposite-side gateway rebinding, atomic immutable generation-directory publication, generation-rollback refusal, and immediate epoch-bound revocation/reinstatement continuity.
+Executable conformance vector suite (`CONF-001`) verifying `SPEC-001` (`CP-POL-001`–`CP-POL-005`): `topology-export/v1` and `pulse-policy/v1` strict parsing including closed communication channels (`curator_host` | `matrix`) with explicit `preferred` markers, the human `landlords` registry (`[landlords.<id>]`, `[seat_landlords]`) with mandatory upward inheritance, universal/guest/cooperative confidentiality checks, complete 64×64 authorization/channel/landlord matrix verification, max-density 64-seat compact `v3` publish/readback/emergency-revoke, differential re-indexed noninterference across opposite-side gateway rebinding and hidden intermediate assignment toggles, atomic publication, and epoch-bound revocation/reinstatement continuity.
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
 
@@ -20,14 +20,14 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 | Vector ID | Governing Rule | State | Requirement |
 | --- | --- | --- | --- |
-| `CONF-001-01` | `CP-POL-001` | `decided` | Positive `topology-export/v1` (incl. normative `SPEC-001` example, `N=1`, multi-root, `N=64` chain) + negative unknown fields, `N=0`, `N=65`, duplicate IDs, invalid classes, `>256 KiB` cap. |
-| `CONF-001-02` | `CP-POL-002` | `decided` | Positive `pulse-policy/v1` TOML (default `[curator_host(seat_id)]`, remote `matrix`, dual-channel priority order, `4` endpoints, port boundaries `1`/`65535`, public gateway Matrix channels) + negative explicit empty `[]`, `5` endpoints, duplicates, unknown seat keys, `curator_host` target != owning seat ID, `65`-byte Host label, `129`-byte Matrix target, IPv4 literal `127.0.0.1`, port `0`/`65536`/`08448`, control chars/ANSI/newlines/URL creds, guest `curator_host` gateway channel, public Matrix localpart/DNS-name internal-seat substring collision, and private/public Matrix endpoint overlap. |
-| `CONF-001-03` | `CP-POL-003` | `decided` | **Complete 64×64 Authorization & Channel Matrix:** Exhaustively verify all `64 × 64 = 4,096` `(caller, target)` pairs across multi-contour, guest, gateway, unbound cooperative fallback, and hierarchy topologies confirming default deny, `message => observe`, observe-only `channels: []`, exact channel selection on permitted routes, and zero contour/sibling leakage. |
-| `CONF-001-04` | `CP-POL-004` | `decided` | Differential re-indexed and channel noninterference: inserting/deleting hidden seats before/between/after authorized seats, mutating hidden/revoked/observe-only seat channels, bumping `policy_generation`, and rebinding a guest gateway across opposite lexical sides (`seat-a-gw < seat-guest < seat-z-gw`) under identical public alias + public Matrix channels MUST yield byte-identical `seats/<seat>.json` and `principals/<seat>/view.json`; failed compiles leave `current.json` untouched; rollback (`gen <= prior`) refuses `generation_rollback`; concurrent readers observe consistent `LOCK_SH` snapshots. |
-| `CONF-001-05` | `CP-POL-005` | `decided` | `revoke` immediately updates `revocations.json`, writes `directory-revoked/v1` tombstone, and scrubs revoked supervisor/peer/gateway channels across all active views (preserving `v1` format and reapplying cooperative withholding on legacy stores); policy recompilation refuses omitted live revocations or stale/reused `expected_revocation_epoch` reinstatements (`policy_invalid`) while accepting exact live-epoch reinstatement under `.store.lock`. |
+| `CONF-001-01` | `CP-POL-001` | `decided` | Positive `topology-export/v1` (`N=1`, multi-root, `N=64` chain) + negative unknown fields, `N=0`, `N=65`, duplicate IDs, invalid classes, `>256 KiB` cap. |
+| `CONF-001-02` | `CP-POL-002` | `decided` | Positive `pulse-policy/v1` TOML (preferred-channel normalization 0->[0] & explicit non-zero preferred index, `[landlords.<id>]` across all 5 contact kinds `matrix|email|phone|handle|note`, 64-byte handle incl. `@`, upward inheritance, explicit guest binding & disjoint guest landlord) + negative `landlord_missing` (root/orphan/guest without direct landlord), `landlord_unknown`, `landlord_invalid` (unknown kind, `>64` landlords, `>4` contacts, `>1` preferred, bad email/phone/handle/note/display_name), `>1` preferred on seat/gateway channels, unbound active guest on `v3`, universal seat-ID/agent-endpoint leakage in any landlord text/channel kind (incl. observe-only `handle`), cross-kind guest contact/text/gateway-alias/gateway-channel overlap (incl. revoked assignments). |
+| `CONF-001-03` | `CP-POL-003` | `decided` | **Complete 64×64 Authorization, Channel & Landlord Matrix:** Exhaustively verify all `64 × 64 = 4,096` pairs across multi-contour, guest, gateway, unbound cooperative fallback, and multi-hop landlord inheritance confirming default deny, `message => observe`, observe-only `channels: []` + non-overlapping landlord, cooperative transitive inheritance refusal, cooperative shared-card refusal without `cooperative_shared = true` (including free-text substring exclusion), and max-density 64-seat compact `v3` publish/readback/reconcile/emergency-revoke under `262144 B`. |
+| `CONF-001-04` | `CP-POL-004` | `decided` | Differential re-indexed noninterference under equal `PublicFacts_v3`: hidden non-ancestor insertions/deletions/mutations/revocations, `c -> s -> h -> r` hidden intermediate landlord assignment toggle preserving effective landlord (1-hop `source_seat` stays `None`), unused `[landlords]` edits, observe-only peer channel/`preferred` mutations, opposite-side guest gateway rebinding (`seat-a-gw < seat-guest < seat-z-gw`) with different internal gateway landlords/channels, and `policy_generation` bumps yield byte-identical `directory-view/v3` JSON and `guide_block`; failed compiles leave `current.json` untouched; rollback refuses `generation_rollback`; concurrent readers observe consistent `LOCK_SH` snapshots. |
+| `CONF-001-05` | `CP-POL-005` | `decided` | `revoke` updates `revocations.json` (respecting `253952 B` compile cap and `8192 B` emergency headroom), writes `directory-revoked/v1` tombstone, clears the full supervisor tuple (`supervisor`, `supervisor_preferred_channel`, `supervisor_channels`, `supervisor_landlord`), scrubs revoked `source_seat` to `None`, retains surviving accountable landlord cards, revalidates via `verify_directory_view`, preserves legacy `v1`/`v2` format on pre-migration stores, enforces fail-closed `.view.pending` + view-first/marker-last stale removal, and enforces epoch-bound `[[reinstatements]]` continuity across topology changes and `v1`/`v2`->`v3` upgrades. |
 
 ## 3. Verdict Semantics & Matrix Oracle
-All tests run in isolated `0o700` temporary directories using strictly neutral synthetic seat IDs (`seat-00`..`seat-63`, `contour-0`..`contour-7`) and `.example` domains.
+All tests run in isolated `0o700` temporary directories using strictly neutral synthetic IDs (`seat-00`..`seat-63`, `owner-alice`, `.example`/`.invalid` domains).
 
 ## 4. Execution Contract
 ```text
@@ -36,7 +36,7 @@ rust-test --project . --remote <build-host> prop
 ```
 
 ## 5. Security & Hygiene Invariants
-Zero real fleet names, zero hardcoded personal paths, and zero residual uncommitted temp directories.
+Zero real fleet names, zero real personal contacts/PII, and zero residual uncommitted temp directories.
 
 ## 6. Conformance Matrix
-Covers 100% of `CP-POL-001`–`CP-POL-005` with positive, negative, boundary, and property-based checks.
+Covers 100% of `CP-POL-001`–`CP-POL-005` with positive, negative, boundary, fault-injected, and property-based checks.
