@@ -14,8 +14,8 @@ use pulse_cli::error::AppError;
 use pulse_cli::peercred::VerifiedPeerUid;
 use pulse_cli::schema::{
     CallerSummary, ChannelEndpoint, ChannelKind, DeliveryRefusalCode, DirectoryViewV1,
-    ExecutionClass, GatewayBinding, GenerationMeta, GrantEntry, MAX_POLICY_FILE_BYTES,
-    MetaSeatRecord, PeerEntryV1, PrincipalBinding, PulsePolicy, Readiness, ReinstatementEntry,
+    ExecutionClass, GatewayBinding, GenerationMeta, GrantEntry, MAX_COMPILE_REVOCATIONS_BYTES,
+    MAX_POLICY_FILE_BYTES, MetaSeatRecord, PeerEntryV1, PrincipalBinding, PulsePolicy, Readiness, ReinstatementEntry,
     RevocationLedger, SCHEMA_DIRECTORY_VIEW_V1, SCHEMA_DIRECTORY_VIEW_V2, SCHEMA_GENERATION_META,
     SCHEMA_PULSE_POLICY, SCHEMA_REVOCATIONS, SCHEMA_STORE_CURRENT, SCHEMA_TOPOLOGY_EXPORT,
     SeatClass, StoreCurrent, TopologyExport, TopologySeat, WireRouteMode,
@@ -1743,25 +1743,64 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
     assert_eq!(ledger5_after_readd.revoked_seats, vec!["seat-gw"]);
     assert!(load_and_verify_view(&store_path.join("principals/seat-alpha/view.json")).is_ok());
 
-    // Revoke seat-peer a SECOND time (epoch advances from 5 to 6) -> reusing stale
-    // reinstatement epochs 3, 4, or 5 on Gen 4 MUST fail with PolicyInvalid!
-    let ledger6 = revoke_seat(&store_path, "seat-peer")?;
-    assert_eq!(ledger6.revocation_epoch, 6);
-    for stale_epoch in [3u64, 4u64, 5u64] {
-        let mut pol4_stale = pol2_omit.clone();
-        pol4_stale.policy_generation = 4;
-        pol4_stale.reinstatements = vec![ReinstatementEntry {
+    // Absent-seat reinstatement: reinstate previously dropped `seat-gw` while STILL absent from
+    // topology using live epoch 5 (clears `seat-gw` from revocations.json -> epoch 6), while
+    // attempting to reinstate an unknown never-revoked absent seat refuses `PolicyInvalid`!
+    let mut pol4_unknown_absent = pol3_readd_omit.clone();
+    pol4_unknown_absent.policy_generation = 4;
+    pol4_unknown_absent.reinstatements = vec![ReinstatementEntry {
+        seat: "seat-never-existed".to_string(),
+        expected_revocation_epoch: 5,
+    }];
+    let pol4_unknown_path = scratch.path().join("pol4-unknown-absent.toml");
+    write_mode(
+        &pol4_unknown_path,
+        toml::to_string(&pol4_unknown_absent)?.as_bytes(),
+        0o600,
+    )?;
+    assert_eq!(
+        compile_store(&topo3_path, &pol4_unknown_path, &store_path).err(),
+        Some(AppError::PolicyInvalid)
+    );
+    let mut pol4_absent_ok = pol3_readd_omit.clone();
+    pol4_absent_ok.policy_generation = 4;
+    pol4_absent_ok.reinstatements = vec![ReinstatementEntry {
+        seat: "seat-gw".to_string(),
+        expected_revocation_epoch: 5,
+    }];
+    let pol4_absent_ok_path = scratch.path().join("pol4-absent-ok.toml");
+    write_mode(
+        &pol4_absent_ok_path,
+        toml::to_string(&pol4_absent_ok)?.as_bytes(),
+        0o600,
+    )?;
+    let s4_absent = compile_store(&topo3_path, &pol4_absent_ok_path, &store_path)?;
+    assert_eq!(s4_absent.active_generation, 4);
+    assert_eq!(s4_absent.revoked_count, 0);
+    let ledger6_cleared: RevocationLedger =
+        serde_json::from_slice(&fs::read(store_path.join("revocations.json"))?)?;
+    assert_eq!(ledger6_cleared.revocation_epoch, 6);
+    assert!(ledger6_cleared.revoked_seats.is_empty());
+
+    // Revoke seat-peer a SECOND time (epoch advances from 6 to 7) -> reusing stale
+    // reinstatement epochs 3, 4, 5, or 6 on Gen 5 MUST fail with PolicyInvalid!
+    let ledger7 = revoke_seat(&store_path, "seat-peer")?;
+    assert_eq!(ledger7.revocation_epoch, 7);
+    for stale_epoch in [3u64, 4u64, 5u64, 6u64] {
+        let mut pol5_stale = pol2_omit.clone();
+        pol5_stale.policy_generation = 5;
+        pol5_stale.reinstatements = vec![ReinstatementEntry {
             seat: "seat-peer".to_string(),
             expected_revocation_epoch: stale_epoch,
         }];
-        let pol4_path = scratch.path().join(format!("pol4-stale-{stale_epoch}.toml"));
+        let pol5_path = scratch.path().join(format!("pol5-stale-{stale_epoch}.toml"));
         write_mode(
-            &pol4_path,
-            toml::to_string(&pol4_stale)?.as_bytes(),
+            &pol5_path,
+            toml::to_string(&pol5_stale)?.as_bytes(),
             0o600,
         )?;
         assert_eq!(
-            compile_store(&topo2_path, &pol4_path, &store_path).err(),
+            compile_store(&topo2_path, &pol5_path, &store_path).err(),
             Some(AppError::PolicyInvalid)
         );
     }
@@ -2342,6 +2381,82 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
         Some(DeliveryRefusalCode::PolicyUnavailable)
     );
 
+    // 7. Revocation ledger size bound (`MAX_COMPILE_REVOCATIONS_BYTES`) + emergency-revoke headroom:
+    // Seed a finalized store's `revocations.json` just under `MAX_COMPILE_REVOCATIONS_BYTES`,
+    // confirm compiling an additional revocation refuses `InputTooLarge` (leaving store untouched),
+    // while emergency `revoke_seat` STILL SUCCEEDS using the reserved 8 KiB emergency headroom!
+    let cap_store = scratch.path().join("ledger-cap-store");
+    compile_store(&topo2_path, &pol2_omit_path, &cap_store)?;
+    let mut huge_revoked = Vec::with_capacity(3800);
+    for idx in 0..3780u32 {
+        let label = format!("r{idx:05}-{}", "a".repeat(57)); // 64-byte valid label
+        huge_revoked.push(label);
+    }
+    let mut idx = 3780u32;
+    loop {
+        let probe = RevocationLedger {
+            schema: SCHEMA_REVOCATIONS.to_string(),
+            revocation_epoch: 10,
+            revoked_seats: huge_revoked.clone(),
+        };
+        let encoded_len = serde_json::to_vec(&probe)?.len();
+        assert!(encoded_len <= MAX_COMPILE_REVOCATIONS_BYTES);
+        let rem = MAX_COMPILE_REVOCATIONS_BYTES - encoded_len;
+        if rem <= 67 {
+            if rem >= 12 {
+                let pad_len = rem - 4; // 8..=63 bytes -> adds (rem - 1) bytes with quotes + comma
+                let pad_label = format!("z-{}", "p".repeat(pad_len - 2));
+                assert_eq!(pad_label.len(), pad_len);
+                huge_revoked.push(pad_label);
+            }
+            break;
+        }
+        let label = format!("r{idx:05}-{}", "a".repeat(57));
+        assert_eq!(label.len(), 64);
+        huge_revoked.push(label);
+        idx += 1;
+    }
+    let seeded_ledger = RevocationLedger {
+        schema: SCHEMA_REVOCATIONS.to_string(),
+        revocation_epoch: 10,
+        revoked_seats: huge_revoked,
+    };
+    let seeded_bytes = serde_json::to_vec(&seeded_ledger)?;
+    assert!(seeded_bytes.len() <= MAX_COMPILE_REVOCATIONS_BYTES);
+    assert!(seeded_bytes.len() + 12 > MAX_COMPILE_REVOCATIONS_BYTES);
+    write_mode(&cap_store.join("revocations.json"), &seeded_bytes, 0o600)?;
+
+    // Compiling Gen 2 with one additional revoked seat (`seat-peer`) pushes ledger over
+    // `MAX_COMPILE_REVOCATIONS_BYTES` -> MUST refuse `InputTooLarge` without mutating store!
+    let mut pol_cap_over = pol2_omit.clone();
+    pol_cap_over.policy_generation = 3;
+    pol_cap_over.revoked = vec!["seat-peer".to_string()];
+    pol_cap_over
+        .grants
+        .retain(|g| g.from != "seat-peer" && g.to != "seat-peer");
+    let pol_cap_over_path = scratch.path().join("pol-cap-over.toml");
+    write_mode(
+        &pol_cap_over_path,
+        toml::to_string(&pol_cap_over)?.as_bytes(),
+        0o600,
+    )?;
+    assert_eq!(
+        compile_store(&topo2_path, &pol_cap_over_path, &cap_store).err(),
+        Some(AppError::InputTooLarge)
+    );
+    let cur_after_cap: StoreCurrent =
+        serde_json::from_slice(&fs::read(cap_store.join("current.json"))?)?;
+    assert_eq!(cur_after_cap.active_generation, 2);
+
+    // Emergency `revoke_seat` on active `seat-peer` MUST STILL SUCCEED via the 8 KiB headroom!
+    let emerg_ledger = revoke_seat(&cap_store, "seat-peer")?;
+    assert_eq!(emerg_ledger.revocation_epoch, 11);
+    assert!(emerg_ledger.revoked_seats.iter().any(|s| s == "seat-peer"));
+    assert_eq!(
+        load_and_verify_view(&cap_store.join("principals/seat-peer/view.json")).err(),
+        Some(AppError::Revoked)
+    );
+
     Ok(())
 }
 
@@ -2882,6 +2997,41 @@ fn cp_pol_post_commit_pre_revocations_crash_consistent_snapshot()
     let rev_healed_alpha =
         load_and_verify_view(&store_rev.join("principals/seat-alpha/view.json"))?;
     assert!(!rev_healed_alpha.peers.iter().any(|p| p.seat == "seat-beta"));
+
+    // Fault-injected pre-commit rollback in `revoke_seat`: make store_dir read-only (`0o500`)
+    // so staging `.revocations.json.tmp.*` fails AFTER `.view.pending` markers are created;
+    // `revoke_seat` MUST roll back EVERY `.view.pending` marker so Mode B remains readable!
+    let store_ro = scratch.path().join("store-rev-rollback");
+    compile_store(&topo1_path, &pol1_path, &store_ro)?;
+    fs::set_permissions(&store_ro, fs::Permissions::from_mode(0o500))?;
+    let ro_err = revoke_seat(&store_ro, "seat-beta").err();
+    fs::set_permissions(&store_ro, fs::Permissions::from_mode(0o700))?;
+    assert_eq!(ro_err, Some(AppError::AtomicPublishFailed));
+    assert!(!store_ro.join("principals/seat-beta/.view.pending").exists());
+    assert!(!store_ro.join("principals/seat-alpha/.view.pending").exists());
+    assert!(load_and_verify_view(&store_ro.join("principals/seat-beta/view.json")).is_ok());
+    assert!(load_and_verify_view(&store_ro.join("principals/seat-alpha/view.json")).is_ok());
+
+    // View-first, marker-last error propagation during stale-seat directory removal:
+    // if a stale removed seat dir is read-only (`0o500`) with `.view.pending` + `view.json`,
+    // `reconcile_store` MUST propagate the error AND MUST NOT clear `.view.pending`!
+    let stale_dir = store_ro.join("principals/seat-stale-removed");
+    fs::create_dir_all(&stale_dir)?;
+    fs::set_permissions(&stale_dir, fs::Permissions::from_mode(0o700))?;
+    write_mode(&stale_dir.join("view.json"), &gen1_beta_view, 0o640)?;
+    write_mode(&stale_dir.join(".view.pending"), b"", 0o600)?;
+    fs::set_permissions(&stale_dir, fs::Permissions::from_mode(0o500))?;
+    let stale_err = reconcile_store(&store_ro).err();
+    fs::set_permissions(&stale_dir, fs::Permissions::from_mode(0o700))?;
+    assert!(stale_err.is_some());
+    assert!(stale_dir.join(".view.pending").exists());
+    assert_eq!(
+        load_and_verify_view(&stale_dir.join("view.json")).err(),
+        Some(AppError::InputCustody)
+    );
+    // Once writable, reconcile_store removes view.json, clears .view.pending, and rmdirs cleanly
+    reconcile_store(&store_ro)?;
+    assert!(!stale_dir.exists());
 
     // Case B: peer itself (seat-beta) is revoked in Gen 2 -> consistent Revoked before reconcile
     let mut pol1_b = pol1;

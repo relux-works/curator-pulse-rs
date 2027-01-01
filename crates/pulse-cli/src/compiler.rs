@@ -16,8 +16,9 @@ use crate::peercred::VerifiedPeerUid;
 use crate::schema::{
     CallerSummary, ChannelEndpoint, ChannelKind, DeliveryAuthDecision, DeliveryRefusalCode,
     DirectoryRevoked, DirectoryView, DirectoryViewV1, ExecutionClass, GatewayView, GenerationMeta,
-    LocalRouteOutput, MAX_CHANNELS_PER_SEAT, MAX_DOMAINS_PER_SEAT, MAX_POLICY_FILE_BYTES,
-    MAX_TOOLS_PER_SEAT, MetaSeatRecord, PeerEntry, PrincipalBinding, PulsePolicy,
+    LocalRouteOutput, MAX_CHANNELS_PER_SEAT, MAX_COMPILE_REVOCATIONS_BYTES, MAX_DOMAINS_PER_SEAT,
+    MAX_POLICY_FILE_BYTES, MAX_TOOLS_PER_SEAT, MetaSeatRecord, PeerEntry, PrincipalBinding,
+    PulsePolicy,
     ROUTE_MODE_GATEWAY_ONLY, Readiness, ReinstatementEntry, RevocationLedger,
     SCHEMA_DELIVERY_AUTH, SCHEMA_DIRECTORY_REVOKED, SCHEMA_DIRECTORY_VIEW_V1,
     SCHEMA_DIRECTORY_VIEW_V2, SCHEMA_GENERATION_META, SCHEMA_PULSE_POLICY, SCHEMA_REVOCATIONS,
@@ -851,8 +852,11 @@ fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
 
     let mut effective_ledger = match gen_ledger_opt {
         Some(gen_l) if gen_l.revocation_epoch > live.revocation_epoch => {
-            let bytes = serde_json::to_vec_pretty(&gen_l)
-                .map_err(|_| AppError::AtomicPublishFailed)?;
+            let bytes =
+                serde_json::to_vec(&gen_l).map_err(|_| AppError::AtomicPublishFailed)?;
+            if bytes.len() > MAX_POLICY_FILE_BYTES {
+                return Err(AppError::InputTooLarge);
+            }
             store_dir.write_file_atomic("revocations.json", &bytes, 0o600)?;
             gen_l
         }
@@ -868,8 +872,11 @@ fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
     }
     if ledger_dirty {
         effective_ledger.revoked_seats = revoked_set.iter().cloned().collect();
-        let bytes = serde_json::to_vec_pretty(&effective_ledger)
-            .map_err(|_| AppError::AtomicPublishFailed)?;
+        let bytes =
+            serde_json::to_vec(&effective_ledger).map_err(|_| AppError::AtomicPublishFailed)?;
+        if bytes.len() > MAX_POLICY_FILE_BYTES {
+            return Err(AppError::InputTooLarge);
+        }
         store_dir.write_file_atomic("revocations.json", &bytes, 0o600)?;
     }
 
@@ -922,13 +929,44 @@ fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
     }
 
     for entry in principals_dir.list_entry_names()? {
-        if !active_ids.contains(&entry) && principals_dir.is_subdir_entry(&entry).unwrap_or(false) {
-            let _ = principals_dir.remove_dir_recursive(&entry);
+        if !active_ids.contains(&entry) && principals_dir.is_subdir_entry(&entry)? {
+            remove_managed_seat_dir_safely(&principals_dir, &entry)?;
         }
     }
     principals_dir.sync_dir()?;
     store_dir.sync_dir()?;
     Ok(())
+}
+
+/// Durably remove a stale managed principal export directory strictly in
+/// view-first, marker-last order (`view.json` & tmp files -> `sync_dir` ->
+/// `.view.pending` -> `sync_dir` -> `rmdir`), propagating every I/O error
+/// so `.view.pending` is NEVER cleared while `view.json` may still remain.
+fn remove_managed_seat_dir_safely(
+    principals_dir: &DirHandle,
+    seat_id: &str,
+) -> Result<(), AppError> {
+    if !principals_dir.exists_entry(seat_id)? {
+        return Ok(());
+    }
+    let old_dir = principals_dir.open_subdir(seat_id, false)?;
+    for entry in old_dir.list_entry_names()? {
+        if entry == VIEW_PENDING_MARKER {
+            continue;
+        }
+        if old_dir.is_subdir_entry(&entry)? {
+            old_dir.remove_dir_recursive(&entry)?;
+        } else {
+            old_dir.unlink_file_if_exists(&entry)?;
+        }
+    }
+    old_dir.sync_dir()?;
+    if old_dir.exists_entry(VIEW_PENDING_MARKER)? {
+        old_dir.unlink_file_if_exists(VIEW_PENDING_MARKER)?;
+        old_dir.sync_dir()?;
+    }
+    drop(old_dir);
+    principals_dir.rmdir_required(seat_id)
 }
 
 /// Idempotently reconcile `<store>/principals/*/view.json`, `<store>/revocations.json`,
@@ -1030,7 +1068,10 @@ pub fn compile_store(
         revoked_seats: next_revoked_seats.clone(),
     };
     let ledger_bytes =
-        serde_json::to_vec_pretty(&next_ledger).map_err(|_| AppError::AtomicPublishFailed)?;
+        serde_json::to_vec(&next_ledger).map_err(|_| AppError::AtomicPublishFailed)?;
+    if ledger_bytes.len() > MAX_COMPILE_REVOCATIONS_BYTES {
+        return Err(AppError::InputTooLarge);
+    }
 
     let meta = GenerationMeta {
         schema: SCHEMA_GENERATION_META.to_string(),
@@ -1188,15 +1229,15 @@ pub fn compile_store(
         for (seat_id, _, created_dir, view_changed) in &staged_views {
             if *view_changed && !*created_dir {
                 let seat_dir = principals_dir.open_subdir(seat_id, false)?;
-                seat_dir.write_file_atomic(VIEW_PENDING_MARKER, b"", 0o600)?;
                 pending_marked.push(seat_id.clone());
+                seat_dir.write_file_atomic(VIEW_PENDING_MARKER, b"", 0o600)?;
             }
         }
         for removed in prior_seats.difference(&new_seat_ids) {
-            if principals_dir.is_subdir_entry(removed).unwrap_or(false) {
+            if principals_dir.is_subdir_entry(removed)? {
                 let old_dir = principals_dir.open_subdir(removed, false)?;
-                old_dir.write_file_atomic(VIEW_PENDING_MARKER, b"", 0o600)?;
                 pending_marked.push(removed.clone());
+                old_dir.write_file_atomic(VIEW_PENDING_MARKER, b"", 0o600)?;
             }
         }
         Ok(())
@@ -1277,13 +1318,7 @@ pub fn compile_store(
     }
 
     for removed in prior_seats.difference(&new_seat_ids) {
-        if let Ok(old_dir) = principals_dir.open_subdir(removed, false) {
-            let _ = old_dir.unlink_file_if_exists("view.json");
-            let _ = old_dir.unlink_file_if_exists(VIEW_PENDING_MARKER);
-            let _ = old_dir.sync_dir();
-            drop(old_dir);
-            let _ = principals_dir.rmdir_if_empty(removed);
-        }
+        remove_managed_seat_dir_safely(&principals_dir, removed)?;
     }
     principals_dir.sync_dir()?;
 
@@ -1337,7 +1372,10 @@ pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, Ap
         revoked_seats: revoked_set.iter().cloned().collect(),
     };
     let ledger_bytes =
-        serde_json::to_vec_pretty(&next_ledger).map_err(|_| AppError::AtomicPublishFailed)?;
+        serde_json::to_vec(&next_ledger).map_err(|_| AppError::AtomicPublishFailed)?;
+    if ledger_bytes.len() > MAX_POLICY_FILE_BYTES {
+        return Err(AppError::InputTooLarge);
+    }
 
     let principals_dir = store_dir.ensure_subdir("principals", 0o700, false)?;
     let tombstone = DirectoryRevoked {
@@ -1380,18 +1418,24 @@ pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, Ap
         }
     }
 
-    // Durably mark every affected export `.view.pending` BEFORE writing `revocations.json`
+    // Durably mark every affected export `.view.pending` BEFORE committing `revocations.json`
     // so an interrupted revocation fails closed for Mode B readers until reconciled.
+    // Track each seat BEFORE writing so even a post-rename `sync_dir` failure cleans it up.
+    let pid = std::process::id();
+    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_rev_name = format!(".revocations.json.tmp.{pid}.{seq}");
     let mut marked: Vec<String> = Vec::new();
-    let mark_res = (|| -> Result<(), AppError> {
+    let pre_commit_res = (|| -> Result<(), AppError> {
         for (seat_id, _) in &updates {
             let sdir = principals_dir.ensure_subdir(seat_id, 0o700, false)?;
-            sdir.write_file_atomic(VIEW_PENDING_MARKER, b"", 0o600)?;
             marked.push(seat_id.clone());
+            sdir.write_file_atomic(VIEW_PENDING_MARKER, b"", 0o600)?;
         }
-        Ok(())
+        store_dir.stage_file_synced(&tmp_rev_name, &ledger_bytes, 0o600)?;
+        store_dir.rename_entry_no_sync(&tmp_rev_name, "revocations.json")
     })();
-    if let Err(err) = mark_res {
+    if let Err(err) = pre_commit_res {
+        let _ = store_dir.unlink_file_if_exists(&tmp_rev_name);
         for seat_id in &marked {
             if let Ok(sdir) = principals_dir.open_subdir(seat_id, false) {
                 let _ = sdir.unlink_file_if_exists(VIEW_PENDING_MARKER);
@@ -1401,7 +1445,8 @@ pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, Ap
         return Err(err);
     }
 
-    store_dir.write_file_atomic("revocations.json", &ledger_bytes, 0o600)?;
+    // Post-commit durability sync and managed export activation (recoverable via `reconcile_store`).
+    store_dir.sync_dir()?;
 
     for (seat_id, bytes) in &updates {
         let sdir = principals_dir.ensure_subdir(seat_id, 0o700, false)?;

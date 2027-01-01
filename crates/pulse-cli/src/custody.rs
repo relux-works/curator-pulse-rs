@@ -559,6 +559,11 @@ impl DirHandle {
         Ok(())
     }
 
+    pub fn rmdir_required(&self, name: &str) -> Result<(), AppError> {
+        let comp = validate_single_component(name)?;
+        unlinkat_raw(self.fd.as_raw_fd(), &comp, libc::AT_REMOVEDIR, true)
+    }
+
     pub fn sync_dir(&self) -> Result<(), AppError> {
         fsync_fd(self.fd.as_raw_fd())
     }
