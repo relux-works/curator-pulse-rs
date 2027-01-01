@@ -151,9 +151,14 @@ fn check_store_path(path: &Path, expected_seat: Option<&str>) -> AttachmentRespo
             "directory projection seat does not match bound principal",
             None,
         ),
-        Err(AppError::InputCustody | AppError::InputTooLarge) => unavailable_response(
+        Err(
+            AppError::InputCustody
+            | AppError::InputTooLarge
+            | AppError::ViewInvalid
+            | AppError::LabelInvalid,
+        ) => unavailable_response(
             "custody_failed",
-            "directory store failed custody verification",
+            "directory store failed custody or integrity verification",
             None,
         ),
         Err(_) => unavailable_response(
@@ -183,9 +188,14 @@ fn check_view_path(path: &Path, expected_seat: Option<&str>) -> AttachmentRespon
             "directory projection has been revoked",
             None,
         ),
-        Err(AppError::InputCustody | AppError::InputTooLarge) => unavailable_response(
+        Err(
+            AppError::InputCustody
+            | AppError::InputTooLarge
+            | AppError::ViewInvalid
+            | AppError::LabelInvalid,
+        ) => unavailable_response(
             "custody_failed",
-            "directory view failed custody verification",
+            "directory view failed custody or integrity verification",
             None,
         ),
         Err(_) => unavailable_response(

@@ -22,10 +22,10 @@
     "FSPEC-001": "rev_bnl3dn3jq54crqcdggzvlif5jm",
     "FSPEC-002": "rev_ykisugfvff72wcjf52lber75ny",
     "FSPEC-003": "rev_couhajf6rvgthszsefdjkt5q3y",
-    "SPEC-001": "rev_flpn7dc2nwdei235losiu4jbsy",
-    "SPEC-002": "rev_pboss6p6doelgkx2yqziicaq64",
-    "SPEC-003": "rev_4imfak3cozxr63hpy7k66xmgeq",
-    "SPEC-004": "rev_lnva4nnw3mdtjuju3uxuberbky"
+    "SPEC-001": "rev_kpqmiliffoevfqhhx6oigblaci",
+    "SPEC-002": "rev_gcuapltpsqjygmujxklcp3idbe",
+    "SPEC-003": "rev_3o3ptjmuooyos5v3beqm2oyx3m",
+    "SPEC-004": "rev_3z3kgozele67ua367xawdim7zy"
   },
   "shell_crates": [
     "pulse-cli"
@@ -179,7 +179,7 @@
   "conformance_only": [
     {
       "spec_key": "SPEC-001",
-      "spec_rev_id": "rev_flpn7dc2nwdei235losiu4jbsy",
+      "spec_rev_id": "rev_kpqmiliffoevfqhhx6oigblaci",
       "rule_id": "CP-POL-001",
       "boundary_reason": "io",
       "test_crate": "pulse-cli",
@@ -187,7 +187,7 @@
     },
     {
       "spec_key": "SPEC-001",
-      "spec_rev_id": "rev_flpn7dc2nwdei235losiu4jbsy",
+      "spec_rev_id": "rev_kpqmiliffoevfqhhx6oigblaci",
       "rule_id": "CP-POL-002",
       "boundary_reason": "io",
       "test_crate": "pulse-cli",
@@ -195,7 +195,7 @@
     },
     {
       "spec_key": "SPEC-001",
-      "spec_rev_id": "rev_flpn7dc2nwdei235losiu4jbsy",
+      "spec_rev_id": "rev_kpqmiliffoevfqhhx6oigblaci",
       "rule_id": "CP-POL-003",
       "boundary_reason": "cli",
       "test_crate": "pulse-cli",
@@ -203,7 +203,7 @@
     },
     {
       "spec_key": "SPEC-001",
-      "spec_rev_id": "rev_flpn7dc2nwdei235losiu4jbsy",
+      "spec_rev_id": "rev_kpqmiliffoevfqhhx6oigblaci",
       "rule_id": "CP-POL-004",
       "boundary_reason": "os",
       "test_crate": "pulse-cli",
@@ -211,7 +211,7 @@
     },
     {
       "spec_key": "SPEC-001",
-      "spec_rev_id": "rev_flpn7dc2nwdei235losiu4jbsy",
+      "spec_rev_id": "rev_kpqmiliffoevfqhhx6oigblaci",
       "rule_id": "CP-POL-005",
       "boundary_reason": "os",
       "test_crate": "pulse-cli",
@@ -219,7 +219,7 @@
     },
     {
       "spec_key": "SPEC-002",
-      "spec_rev_id": "rev_pboss6p6doelgkx2yqziicaq64",
+      "spec_rev_id": "rev_gcuapltpsqjygmujxklcp3idbe",
       "rule_id": "CP-AUTH-001",
       "boundary_reason": "os",
       "test_crate": "pulse-cli",
@@ -227,7 +227,7 @@
     },
     {
       "spec_key": "SPEC-002",
-      "spec_rev_id": "rev_pboss6p6doelgkx2yqziicaq64",
+      "spec_rev_id": "rev_gcuapltpsqjygmujxklcp3idbe",
       "rule_id": "CP-AUTH-002",
       "boundary_reason": "os",
       "test_crate": "pulse-cli",
@@ -235,7 +235,7 @@
     },
     {
       "spec_key": "SPEC-002",
-      "spec_rev_id": "rev_pboss6p6doelgkx2yqziicaq64",
+      "spec_rev_id": "rev_gcuapltpsqjygmujxklcp3idbe",
       "rule_id": "CP-AUTH-003",
       "boundary_reason": "os",
       "test_crate": "pulse-cli",
@@ -243,7 +243,7 @@
     },
     {
       "spec_key": "SPEC-002",
-      "spec_rev_id": "rev_pboss6p6doelgkx2yqziicaq64",
+      "spec_rev_id": "rev_gcuapltpsqjygmujxklcp3idbe",
       "rule_id": "CP-AUTH-004",
       "boundary_reason": "os",
       "test_crate": "pulse-cli",
@@ -251,7 +251,7 @@
     },
     {
       "spec_key": "SPEC-003",
-      "spec_rev_id": "rev_4imfak3cozxr63hpy7k66xmgeq",
+      "spec_rev_id": "rev_3o3ptjmuooyos5v3beqm2oyx3m",
       "rule_id": "CP-VIEW-001",
       "boundary_reason": "io",
       "test_crate": "pulse-cli",
@@ -259,7 +259,7 @@
     },
     {
       "spec_key": "SPEC-003",
-      "spec_rev_id": "rev_4imfak3cozxr63hpy7k66xmgeq",
+      "spec_rev_id": "rev_3o3ptjmuooyos5v3beqm2oyx3m",
       "rule_id": "CP-VIEW-002",
       "boundary_reason": "cli",
       "test_crate": "pulse-cli",
@@ -267,7 +267,7 @@
     },
     {
       "spec_key": "SPEC-003",
-      "spec_rev_id": "rev_4imfak3cozxr63hpy7k66xmgeq",
+      "spec_rev_id": "rev_3o3ptjmuooyos5v3beqm2oyx3m",
       "rule_id": "CP-VIEW-003",
       "boundary_reason": "cli",
       "test_crate": "pulse-cli",
@@ -275,7 +275,7 @@
     },
     {
       "spec_key": "SPEC-003",
-      "spec_rev_id": "rev_4imfak3cozxr63hpy7k66xmgeq",
+      "spec_rev_id": "rev_3o3ptjmuooyos5v3beqm2oyx3m",
       "rule_id": "CP-VIEW-004",
       "boundary_reason": "cli",
       "test_crate": "pulse-cli",
@@ -283,7 +283,7 @@
     },
     {
       "spec_key": "SPEC-004",
-      "spec_rev_id": "rev_lnva4nnw3mdtjuju3uxuberbky",
+      "spec_rev_id": "rev_3z3kgozele67ua367xawdim7zy",
       "rule_id": "CP-DELIV-001",
       "boundary_reason": "os",
       "test_crate": "pulse-cli",
@@ -291,7 +291,7 @@
     },
     {
       "spec_key": "SPEC-004",
-      "spec_rev_id": "rev_lnva4nnw3mdtjuju3uxuberbky",
+      "spec_rev_id": "rev_3z3kgozele67ua367xawdim7zy",
       "rule_id": "CP-DELIV-002",
       "boundary_reason": "io",
       "test_crate": "pulse-cli",
@@ -299,7 +299,7 @@
     },
     {
       "spec_key": "SPEC-004",
-      "spec_rev_id": "rev_lnva4nnw3mdtjuju3uxuberbky",
+      "spec_rev_id": "rev_3z3kgozele67ua367xawdim7zy",
       "rule_id": "CP-DELIV-003",
       "boundary_reason": "io",
       "test_crate": "pulse-cli",
@@ -307,7 +307,7 @@
     },
     {
       "spec_key": "SPEC-004",
-      "spec_rev_id": "rev_lnva4nnw3mdtjuju3uxuberbky",
+      "spec_rev_id": "rev_3z3kgozele67ua367xawdim7zy",
       "rule_id": "CP-DELIV-004",
       "boundary_reason": "os",
       "test_crate": "pulse-cli",

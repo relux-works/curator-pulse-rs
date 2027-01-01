@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pulse_core::{LabelBuf, MAX_LABEL_BYTES, RouteMode};
 use serde::{Deserialize, Serialize};
@@ -7,7 +7,9 @@ use crate::error::AppError;
 
 pub const SCHEMA_TOPOLOGY_EXPORT: &str = "topology-export/v1";
 pub const SCHEMA_PULSE_POLICY: &str = "pulse-policy/v1";
-pub const SCHEMA_DIRECTORY_VIEW: &str = "directory-view/v1";
+pub const SCHEMA_DIRECTORY_VIEW_V1: &str = "directory-view/v1";
+pub const SCHEMA_DIRECTORY_VIEW_V2: &str = "directory-view/v2";
+pub const SCHEMA_DIRECTORY_VIEW: &str = SCHEMA_DIRECTORY_VIEW_V2;
 pub const SCHEMA_DIRECTORY_REVOKED: &str = "directory-revoked/v1";
 pub const SCHEMA_STORE_CURRENT: &str = "store-current/v1";
 pub const SCHEMA_REVOCATIONS: &str = "revocations/v1";
@@ -28,6 +30,8 @@ pub const MAX_READINESS_FRAME_BYTES: usize = 4_096;
 pub const MAX_READINESS_TARGETS: usize = 16;
 pub const MAX_DOMAINS_PER_SEAT: usize = 8;
 pub const MAX_TOOLS_PER_SEAT: usize = 8;
+pub const MAX_CHANNELS_PER_SEAT: usize = 4;
+pub const MAX_CHANNEL_TARGET_BYTES: usize = 128;
 
 /// Convert a UTF-8 label string into a validated `pulse_core::LabelBuf`.
 /// Enforces `s.len() <= 64` BEFORE copying bytes into `LabelBuf` and
@@ -121,6 +125,194 @@ impl ExecutionClass {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelKind {
+    CuratorHost,
+    Matrix,
+}
+
+impl ChannelKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CuratorHost => "curator_host",
+            Self::Matrix => "matrix",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelEndpoint {
+    pub kind: ChannelKind,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReinstatementEntry {
+    pub seat: String,
+    pub expected_revocation_epoch: u64,
+}
+
+/// Strictly validate a Matrix channel target (`@localpart:fqdn[:port]` MXID or
+/// `!localpart:fqdn[:port]` Room ID), bounded at `<= 128` ASCII bytes, rejecting
+/// control bytes, whitespace, URL delimiters, `..`, IPv4 literals, and malformed ports.
+pub fn validate_matrix_target(target: &str) -> Result<(), AppError> {
+    if target.is_empty() || target.len() > MAX_CHANNEL_TARGET_BYTES || target.contains("..") {
+        return Err(AppError::PolicyInvalid);
+    }
+    for &b in target.as_bytes() {
+        if !(0x21..=0x7e).contains(&b)
+            || matches!(
+                b,
+                b'/' | b'\\' | b'?' | b'#' | b'&' | b'%' | b'\'' | b'"' | b'`'
+            )
+        {
+            return Err(AppError::PolicyInvalid);
+        }
+    }
+
+    let (is_mxid, rest) = if let Some(r) = target.strip_prefix('@') {
+        (true, r)
+    } else if let Some(r) = target.strip_prefix('!') {
+        (false, r)
+    } else {
+        return Err(AppError::PolicyInvalid);
+    };
+
+    let Some((localpart, server_name)) = rest.split_once(':') else {
+        return Err(AppError::PolicyInvalid);
+    };
+    if !(1..=64).contains(&localpart.len()) || server_name.is_empty() {
+        return Err(AppError::PolicyInvalid);
+    }
+
+    let lp_bytes = localpart.as_bytes();
+    let Some(&lp_first) = lp_bytes.first() else {
+        return Err(AppError::PolicyInvalid);
+    };
+    if is_mxid {
+        if !matches!(lp_first, b'a'..=b'z' | b'0'..=b'9')
+            || !lp_bytes
+                .iter()
+                .all(|&b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'=' | b'-'))
+        {
+            return Err(AppError::PolicyInvalid);
+        }
+    } else if !matches!(lp_first, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9')
+        || !lp_bytes.iter().all(|&b| {
+            matches!(
+                b,
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'
+            )
+        })
+    {
+        return Err(AppError::PolicyInvalid);
+    }
+
+    let (host, port_opt) = match server_name.split_once(':') {
+        Some((h, p)) => {
+            if p.contains(':') {
+                return Err(AppError::PolicyInvalid);
+            }
+            (h, Some(p))
+        }
+        None => (server_name, None),
+    };
+
+    if let Some(port_str) = port_opt {
+        let p_bytes = port_str.as_bytes();
+        if !(1..=5).contains(&p_bytes.len())
+            || p_bytes.first() == Some(&b'0')
+            || !p_bytes.iter().all(u8::is_ascii_digit)
+        {
+            return Err(AppError::PolicyInvalid);
+        }
+        let port: u16 = port_str.parse().map_err(|_| AppError::PolicyInvalid)?;
+        if port == 0 {
+            return Err(AppError::PolicyInvalid);
+        }
+    }
+
+    if host.is_empty() {
+        return Err(AppError::PolicyInvalid);
+    }
+    let mut label_count = 0usize;
+    let mut last_first_byte = 0u8;
+    for label in host.split('.') {
+        let lb = label.as_bytes();
+        if !(1..=63).contains(&lb.len()) {
+            return Err(AppError::PolicyInvalid);
+        }
+        let Some(&first) = lb.first() else {
+            return Err(AppError::PolicyInvalid);
+        };
+        let Some(&last) = lb.last() else {
+            return Err(AppError::PolicyInvalid);
+        };
+        if !matches!(first, b'a'..=b'z' | b'0'..=b'9')
+            || !matches!(last, b'a'..=b'z' | b'0'..=b'9')
+            || !lb
+                .iter()
+                .all(|&b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+        {
+            return Err(AppError::PolicyInvalid);
+        }
+        last_first_byte = first;
+        label_count += 1;
+    }
+    if label_count < 2 || !last_first_byte.is_ascii_lowercase() {
+        return Err(AppError::PolicyInvalid);
+    }
+
+    Ok(())
+}
+
+/// Validate one seat channel endpoint, requiring exact owning-seat binding for `curator_host`.
+pub fn validate_seat_channel_endpoint(
+    ep: &ChannelEndpoint,
+    owning_seat_id: &str,
+) -> Result<(), AppError> {
+    match ep.kind {
+        ChannelKind::CuratorHost => {
+            let _ = label_from_str(&ep.target)?;
+            if ep.target != owning_seat_id {
+                return Err(AppError::PolicyInvalid);
+            }
+            Ok(())
+        }
+        ChannelKind::Matrix => validate_matrix_target(&ep.target),
+    }
+}
+
+/// Validate one public gateway channel endpoint (strictly `matrix` only).
+pub fn validate_gateway_channel_endpoint(ep: &ChannelEndpoint) -> Result<(), AppError> {
+    match ep.kind {
+        ChannelKind::CuratorHost => Err(AppError::PolicyInvalid),
+        ChannelKind::Matrix => validate_matrix_target(&ep.target),
+    }
+}
+
+/// Validate channel list cardinality (`min_len..=max_len`) and uniqueness of `(kind, target)`
+/// while preserving exact caller-declared priority order.
+pub fn validate_channel_list_order_unique(
+    channels: &[ChannelEndpoint],
+    min_len: usize,
+    max_len: usize,
+) -> Result<(), AppError> {
+    if !(min_len..=max_len).contains(&channels.len()) {
+        return Err(AppError::PolicyInvalid);
+    }
+    let mut seen = BTreeSet::new();
+    for ep in channels {
+        if !seen.insert((ep.kind, ep.target.as_str())) {
+            return Err(AppError::PolicyInvalid);
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GrantEntry {
@@ -136,6 +328,8 @@ pub struct GatewayBinding {
     pub guest: String,
     pub gateway: String,
     pub alias: String,
+    #[serde(default)]
+    pub channels: Vec<ChannelEndpoint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,11 +354,15 @@ pub struct PulsePolicy {
     #[serde(default)]
     pub tools: BTreeMap<String, Vec<String>>,
     #[serde(default)]
+    pub channels: BTreeMap<String, Vec<ChannelEndpoint>>,
+    #[serde(default)]
     pub grants: Vec<GrantEntry>,
     #[serde(default)]
     pub gateways: Vec<GatewayBinding>,
     #[serde(default)]
     pub principals: Vec<PrincipalBinding>,
+    #[serde(default)]
+    pub reinstatements: Vec<ReinstatementEntry>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +399,7 @@ pub struct CallerSummary {
 pub struct GatewayView {
     pub alias: String,
     pub route_mode: String,
+    pub channels: Vec<ChannelEndpoint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,21 +410,115 @@ pub struct PeerEntry {
     pub tools: Vec<String>,
     pub can_message: bool,
     pub readiness: Readiness,
+    pub channels: Vec<ChannelEndpoint>,
 }
 
-/// Noninterfering per-seat projection (`directory-view/v1`).
-/// Strictly omits global `policy_generation` and internal gateway seat IDs.
+/// Noninterfering per-seat projection (`directory-view/v2`, with strict v1 dual-reader support).
+/// Strictly omits global `policy_generation` and internal gateway seat IDs/channels.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectoryView {
     pub schema: String,
     pub caller: CallerSummary,
     pub supervisor: Option<String>,
+    pub supervisor_channels: Vec<ChannelEndpoint>,
     pub gateway: Option<GatewayView>,
     pub peers: Vec<PeerEntry>,
     pub visible_peer_count: usize,
     pub guide_peers_truncated: bool,
     pub guide_block: String,
+}
+
+/// Strictly closed legacy `directory-view/v1` gateway wire struct (zero channel fields).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayViewV1 {
+    pub alias: String,
+    pub route_mode: String,
+}
+
+/// Strictly closed legacy `directory-view/v1` peer wire struct (zero channel fields).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerEntryV1 {
+    pub seat: String,
+    pub domains: Vec<String>,
+    pub tools: Vec<String>,
+    pub can_message: bool,
+    pub readiness: Readiness,
+}
+
+/// Strictly closed legacy `directory-view/v1` wire struct (zero channel fields).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectoryViewV1 {
+    pub schema: String,
+    pub caller: CallerSummary,
+    pub supervisor: Option<String>,
+    pub gateway: Option<GatewayViewV1>,
+    pub peers: Vec<PeerEntryV1>,
+    pub visible_peer_count: usize,
+    pub guide_peers_truncated: bool,
+    pub guide_block: String,
+}
+
+impl From<DirectoryViewV1> for DirectoryView {
+    fn from(v1: DirectoryViewV1) -> Self {
+        Self {
+            schema: v1.schema,
+            caller: v1.caller,
+            supervisor: v1.supervisor,
+            supervisor_channels: Vec::new(),
+            gateway: v1.gateway.map(|gw| GatewayView {
+                alias: gw.alias,
+                route_mode: gw.route_mode,
+                channels: Vec::new(),
+            }),
+            peers: v1
+                .peers
+                .into_iter()
+                .map(|p| PeerEntry {
+                    seat: p.seat,
+                    domains: p.domains,
+                    tools: p.tools,
+                    can_message: p.can_message,
+                    readiness: p.readiness,
+                    channels: Vec::new(),
+                })
+                .collect(),
+            visible_peer_count: v1.visible_peer_count,
+            guide_peers_truncated: v1.guide_peers_truncated,
+            guide_block: v1.guide_block,
+        }
+    }
+}
+
+impl DirectoryViewV1 {
+    pub fn from_view(view: &DirectoryView) -> Self {
+        Self {
+            schema: view.schema.clone(),
+            caller: view.caller.clone(),
+            supervisor: view.supervisor.clone(),
+            gateway: view.gateway.as_ref().map(|gw| GatewayViewV1 {
+                alias: gw.alias.clone(),
+                route_mode: gw.route_mode.clone(),
+            }),
+            peers: view
+                .peers
+                .iter()
+                .map(|p| PeerEntryV1 {
+                    seat: p.seat.clone(),
+                    domains: p.domains.clone(),
+                    tools: p.tools.clone(),
+                    can_message: p.can_message,
+                    readiness: p.readiness,
+                })
+                .collect(),
+            visible_peer_count: view.visible_peer_count,
+            guide_peers_truncated: view.guide_peers_truncated,
+            guide_block: view.guide_block.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -531,6 +824,7 @@ pub struct LocalRouteOutput {
     pub target: String,
     pub permitted: bool,
     pub mode: WireRouteMode,
+    pub channels: Vec<ChannelEndpoint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -541,5 +835,6 @@ pub struct SimulateRouteOutput {
     pub target: String,
     pub permitted: bool,
     pub mode: Option<WireRouteMode>,
+    pub channels: Vec<ChannelEndpoint>,
     pub refusal_code: Option<String>,
 }

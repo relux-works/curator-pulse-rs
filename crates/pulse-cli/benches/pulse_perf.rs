@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use pulse_cli::compiler::{build_compiled_policy, compile_store, load_and_verify_view};
 use pulse_cli::readiness::probe_readiness;
 use pulse_cli::schema::{
-    GrantEntry, PulsePolicy, Readiness, SCHEMA_PULSE_POLICY, SCHEMA_TOPOLOGY_EXPORT, SeatClass,
-    TopologyExport, TopologySeat,
+    ChannelEndpoint, ChannelKind, GrantEntry, PulsePolicy, Readiness, SCHEMA_PULSE_POLICY,
+    SCHEMA_TOPOLOGY_EXPORT, SeatClass, TopologyExport, TopologySeat,
 };
 use pulse_core::{MAX_GUIDE_BYTES, MAX_GUIDE_PEERS};
 use serde::Serialize;
@@ -314,14 +314,38 @@ fn build_worst_case_64_seat_fixture() -> (TopologyExport, PulsePolicy) {
     let lead_id = max_label(1);
     let mut seats = Vec::with_capacity(64);
     let mut grants = Vec::new();
+    let mut channels = BTreeMap::new();
+
+    let seat_endpoints = |i: usize, id: &str| {
+        vec![
+            ChannelEndpoint {
+                kind: ChannelKind::CuratorHost,
+                target: id.to_string(),
+            },
+            ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: format!("@seat-{i:02}:fleet.example"),
+            },
+            ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: format!("!room-{i:02}:fleet.example"),
+            },
+            ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: format!("!backup-{i:02}:fleet.example:8448"),
+            },
+        ]
+    };
 
     seats.push(TopologySeat {
         id: root_id.clone(),
         supervisor: None,
         class: SeatClass::Operator,
     });
+    channels.insert(root_id.clone(), seat_endpoints(0, &root_id));
     for i in 1..64usize {
         let id = max_label(i);
+        channels.insert(id.clone(), seat_endpoints(i, &id));
         seats.push(TopologySeat {
             id: id.clone(),
             supervisor: Some(root_id.clone()),
@@ -359,9 +383,11 @@ fn build_worst_case_64_seat_fixture() -> (TopologyExport, PulsePolicy) {
         contours: BTreeMap::new(),
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
+        channels,
         grants,
         gateways: vec![],
         principals: vec![],
+        reinstatements: vec![],
     };
     (topo, pol)
 }

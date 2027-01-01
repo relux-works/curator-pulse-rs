@@ -12,7 +12,7 @@ use crate::compiler::{
 use crate::error::AppError;
 use crate::peercred::VerifiedPeerUid;
 use crate::readiness::apply_readiness_to_view;
-use crate::schema::{CallerSummary, DirectoryView, GatewayView, PeerEntry};
+use crate::schema::{CallerSummary, ChannelEndpoint, DirectoryView, GatewayView, PeerEntry};
 
 const VERSION_LINE: &str = concat!("curator-pulse ", env!("CARGO_PKG_VERSION"), "\n");
 
@@ -346,6 +346,7 @@ fn load_view_from_source(source: &ViewSource) -> Result<DirectoryView, AppError>
 struct WhoamiOutput<'a> {
     caller: &'a CallerSummary,
     supervisor: &'a Option<String>,
+    supervisor_channels: &'a [ChannelEndpoint],
     gateway: &'a Option<GatewayView>,
     visible_peer_count: usize,
     guide_peers_truncated: bool,
@@ -364,6 +365,17 @@ struct RevokeOutput<'a> {
     status: &'static str,
     seat: &'a str,
     revocation_epoch: u64,
+}
+
+fn format_channels_csv(channels: &[ChannelEndpoint]) -> String {
+    let mut out = String::new();
+    for (idx, ch) in channels.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{}:{}", ch.kind.as_str(), ch.target);
+    }
+    out
 }
 
 fn to_json_line<T: Serialize>(value: &T) -> Result<Vec<u8>, AppError> {
@@ -391,6 +403,7 @@ pub fn execute_cli<R: Read>(args: &[String], stdin: R) -> Result<Vec<u8>, AppErr
                 OutputFormat::Json => to_json_line(&WhoamiOutput {
                     caller: &view.caller,
                     supervisor: &view.supervisor,
+                    supervisor_channels: &view.supervisor_channels,
                     gateway: &view.gateway,
                     visible_peer_count: view.visible_peer_count,
                     guide_peers_truncated: view.guide_peers_truncated,
@@ -406,8 +419,22 @@ pub fn execute_cli<R: Read>(args: &[String], stdin: R) -> Result<Vec<u8>, AppErr
                     if let Some(sup) = &view.supervisor {
                         let _ = writeln!(out, "supervisor: {sup}");
                     }
+                    if !view.supervisor_channels.is_empty() {
+                        let _ = writeln!(
+                            out,
+                            "supervisor_channels: {}",
+                            format_channels_csv(&view.supervisor_channels)
+                        );
+                    }
                     if let Some(gw) = &view.gateway {
                         let _ = writeln!(out, "gateway: {} ({})", gw.alias, gw.route_mode);
+                        if !gw.channels.is_empty() {
+                            let _ = writeln!(
+                                out,
+                                "gateway_channels: {}",
+                                format_channels_csv(&gw.channels)
+                            );
+                        }
                     }
                     let _ = writeln!(out, "visible_peers: {}", view.visible_peer_count);
                     Ok(out.into_bytes())
@@ -438,14 +465,20 @@ pub fn execute_cli<R: Read>(args: &[String], stdin: R) -> Result<Vec<u8>, AppErr
                         } else {
                             "observe"
                         };
+                        let channels_col = if peer.channels.is_empty() {
+                            "-".to_string()
+                        } else {
+                            format_channels_csv(&peer.channels)
+                        };
                         let _ = writeln!(
                             out,
-                            "{}\t{}\t{}\t{}\t{}",
+                            "{}\t{}\t{}\t{}\t{}\t{}",
                             peer.seat,
                             perm,
                             peer.readiness.as_str(),
                             peer.domains.join(","),
-                            peer.tools.join(",")
+                            peer.tools.join(","),
+                            channels_col
                         );
                     }
                     Ok(out.into_bytes())
@@ -461,7 +494,18 @@ pub fn execute_cli<R: Read>(args: &[String], stdin: R) -> Result<Vec<u8>, AppErr
             let decision = route_from_view(&view, &target)?;
             match format {
                 OutputFormat::Json => to_json_line(&decision),
-                OutputFormat::Text => Ok(format!("{}\n", decision.mode.as_str()).into_bytes()),
+                OutputFormat::Text => {
+                    if decision.channels.is_empty() {
+                        Ok(format!("{}\n", decision.mode.as_str()).into_bytes())
+                    } else {
+                        Ok(format!(
+                            "{}\t{}\n",
+                            decision.mode.as_str(),
+                            format_channels_csv(&decision.channels)
+                        )
+                        .into_bytes())
+                    }
+                }
             }
         }
         Command::Guide { source } => {

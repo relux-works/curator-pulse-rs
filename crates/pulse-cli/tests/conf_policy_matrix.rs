@@ -13,10 +13,12 @@ use pulse_cli::compiler::{
 use pulse_cli::error::AppError;
 use pulse_cli::peercred::VerifiedPeerUid;
 use pulse_cli::schema::{
-    DeliveryRefusalCode, ExecutionClass, GatewayBinding, GrantEntry, MAX_POLICY_FILE_BYTES,
-    PrincipalBinding, PulsePolicy, RevocationLedger, SCHEMA_PULSE_POLICY, SCHEMA_REVOCATIONS,
-    SCHEMA_STORE_CURRENT, SCHEMA_TOPOLOGY_EXPORT, SeatClass, StoreCurrent, TopologyExport,
-    TopologySeat, WireRouteMode,
+    CallerSummary, ChannelEndpoint, ChannelKind, DeliveryRefusalCode, DirectoryViewV1,
+    ExecutionClass, GatewayBinding, GenerationMeta, GrantEntry, MAX_POLICY_FILE_BYTES,
+    MetaSeatRecord, PeerEntryV1, PrincipalBinding, PulsePolicy, Readiness, ReinstatementEntry,
+    RevocationLedger, SCHEMA_DIRECTORY_VIEW_V1, SCHEMA_GENERATION_META, SCHEMA_PULSE_POLICY,
+    SCHEMA_REVOCATIONS, SCHEMA_STORE_CURRENT, SCHEMA_TOPOLOGY_EXPORT, SeatClass, StoreCurrent,
+    TopologyExport, TopologySeat, WireRouteMode,
 };
 use pulse_core::{MAX_GUIDE_BYTES, MAX_GUIDE_PEERS, NO_SEAT};
 
@@ -102,6 +104,7 @@ fn normative_spec001_fixtures() -> (TopologyExport, PulsePolicy) {
         contours,
         domains,
         tools,
+        channels: BTreeMap::new(),
         grants: vec![
             GrantEntry {
                 from: "seat-alpha".to_string(),
@@ -126,6 +129,7 @@ fn normative_spec001_fixtures() -> (TopologyExport, PulsePolicy) {
             guest: "seat-guest".to_string(),
             gateway: "seat-gw".to_string(),
             alias: "gw-public".to_string(),
+            channels: vec![],
         }],
         principals: vec![
             PrincipalBinding {
@@ -149,6 +153,7 @@ fn normative_spec001_fixtures() -> (TopologyExport, PulsePolicy) {
                 execution_class: ExecutionClass::Guest,
             },
         ],
+        reinstatements: vec![],
     };
     (topology, policy)
 }
@@ -176,9 +181,11 @@ fn cp_pol_001_topology_schema_bounds_and_hygiene() -> Result<(), Box<dyn std::er
         contours: BTreeMap::new(),
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
+        channels: BTreeMap::new(),
         grants: vec![],
         gateways: vec![],
         principals: vec![],
+        reinstatements: vec![],
     };
     assert_eq!(build_compiled_policy(&single_topo, &single_pol)?.seats.len(), 1);
 
@@ -332,6 +339,289 @@ fn cp_pol_002_policy_toml_strict_parsing_and_custody() -> Result<(), Box<dyn std
         .ok_or("missing alpha peer")?;
     assert_eq!(alpha_peer.domains, vec!["dom-a", "dom-z"]);
     assert_eq!(alpha_peer.tools, vec!["tool-a", "tool-b"]);
+    // Default omitted [channels] entry yields [curator_host(seat_id)]
+    assert_eq!(
+        alpha_peer.channels,
+        vec![ChannelEndpoint {
+            kind: ChannelKind::CuratorHost,
+            target: "seat-alpha".to_string(),
+        }]
+    );
+
+    // Positive channel configuration: dual-channel priority order preserved (Matrix first,
+    // CuratorHost second), Room ID with uppercase & port boundaries 1/65535, max 4 endpoints,
+    // exact 128-byte Matrix target, and public Matrix gateway channels.
+    let target_128 = format!("@{}:{}.example", "a".repeat(64), "b".repeat(54));
+    assert_eq!(target_128.len(), 128);
+    let mut chan_pol = policy.clone();
+    chan_pol.channels.insert(
+        "seat-root".to_string(),
+        vec![
+            ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: "@seat-root:fleet.example:1".to_string(),
+            },
+            ChannelEndpoint {
+                kind: ChannelKind::CuratorHost,
+                target: "seat-root".to_string(),
+            },
+            ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: "!Room_Root-1:fleet.example:65535".to_string(),
+            },
+            ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: target_128.clone(),
+            },
+        ],
+    );
+    chan_pol.channels.insert(
+        "seat-alpha".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "!AlphaRoom:fleet.example".to_string(),
+        }],
+    );
+    chan_pol.gateways[0].channels = vec![ChannelEndpoint {
+        kind: ChannelKind::Matrix,
+        target: "!public-lobby:gateway.example".to_string(),
+    }];
+    let chan_compiled = build_compiled_policy(&topo, &chan_pol)?;
+    let alpha_v = chan_compiled
+        .seats
+        .iter()
+        .find(|s| s.id == "seat-alpha")
+        .and_then(|s| s.view.as_ref())
+        .ok_or("missing alpha view")?;
+    // Priority order strictly preserved (Matrix first, CuratorHost second, then Room ID & 128B)
+    assert_eq!(alpha_v.supervisor_channels.len(), 4);
+    assert_eq!(alpha_v.supervisor_channels[0].kind, ChannelKind::Matrix);
+    assert_eq!(
+        alpha_v.supervisor_channels[0].target,
+        "@seat-root:fleet.example:1"
+    );
+    assert_eq!(
+        alpha_v.supervisor_channels[1].kind,
+        ChannelKind::CuratorHost
+    );
+    assert_eq!(alpha_v.supervisor_channels[1].target, "seat-root");
+    assert_eq!(alpha_v.supervisor_channels[3].target, target_128);
+    let guest_v = chan_compiled
+        .seats
+        .iter()
+        .find(|s| s.id == "seat-guest")
+        .and_then(|s| s.view.as_ref())
+        .ok_or("missing guest view")?;
+    assert_eq!(
+        guest_v.gateway.as_ref().map(|g| g.channels.as_slice()),
+        Some(
+            &[ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: "!public-lobby:gateway.example".to_string(),
+            }][..]
+        )
+    );
+
+    // Negative channel tests:
+    // 1. Explicit empty [] fails
+    let mut empty_ch = policy.clone();
+    empty_ch.channels.insert("seat-alpha".to_string(), vec![]);
+    assert_eq!(
+        build_compiled_policy(&topo, &empty_ch).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // 2. 5 endpoints (> MAX_CHANNELS_PER_SEAT=4) fails
+    let mut five_ch = policy.clone();
+    five_ch.channels.insert(
+        "seat-alpha".to_string(),
+        vec![
+            ChannelEndpoint {
+                kind: ChannelKind::CuratorHost,
+                target: "seat-alpha".to_string(),
+            },
+            ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: "@a1:fleet.example".to_string(),
+            },
+            ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: "@a2:fleet.example".to_string(),
+            },
+            ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: "@a3:fleet.example".to_string(),
+            },
+            ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: "@a4:fleet.example".to_string(),
+            },
+        ],
+    );
+    assert_eq!(
+        build_compiled_policy(&topo, &five_ch).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // 3. Duplicate (kind, target) fails without silent dedup
+    let mut dup_ch = policy.clone();
+    dup_ch.channels.insert(
+        "seat-alpha".to_string(),
+        vec![
+            ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: "@a1:fleet.example".to_string(),
+            },
+            ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: "@a1:fleet.example".to_string(),
+            },
+        ],
+    );
+    assert_eq!(
+        build_compiled_policy(&topo, &dup_ch).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // 4. Unknown seat key in [channels] fails with UnknownSeatRef
+    let mut unknown_ch = policy.clone();
+    unknown_ch.channels.insert(
+        "seat-ghost".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "@ghost:fleet.example".to_string(),
+        }],
+    );
+    assert_eq!(
+        build_compiled_policy(&topo, &unknown_ch).err(),
+        Some(AppError::UnknownSeatRef)
+    );
+
+    // 5. curator_host target != owning seat ID fails (PolicyInvalid); 65B Host label fails (LabelInvalid)
+    let mut mismatch_host = policy.clone();
+    mismatch_host.channels.insert(
+        "seat-alpha".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::CuratorHost,
+            target: "seat-root".to_string(),
+        }],
+    );
+    assert_eq!(
+        build_compiled_policy(&topo, &mismatch_host).err(),
+        Some(AppError::PolicyInvalid)
+    );
+    let mut overlong_host = policy.clone();
+    overlong_host.channels.insert(
+        "seat-alpha".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::CuratorHost,
+            target: "a".repeat(65),
+        }],
+    );
+    assert_eq!(
+        build_compiled_policy(&topo, &overlong_host).err(),
+        Some(AppError::LabelInvalid)
+    );
+
+    // 6. Malformed Matrix targets: 129B, 64B DNS label, IPv4, ports 0/65536/08448,
+    // control/ANSI/newlines/whitespace/URL delimiters/creds/traversal/single-label host
+    let target_129 = format!("@{}:{}.example", "a".repeat(64), "b".repeat(55));
+    assert_eq!(target_129.len(), 129);
+    let dns_label_64 = format!("@a:{}.example", "b".repeat(64));
+    let bad_matrix_targets = [
+        target_129.as_str(),
+        dns_label_64.as_str(),
+        "@a:127.0.0.1",
+        "@a:127.0.0.1:8448",
+        "@a:localhost",
+        "@a:fleet.example:0",
+        "@a:fleet.example:65536",
+        "@a:fleet.example:08448",
+        "@a:fleet.example:8448:9000",
+        "@a:fleet.example:",
+        "@a\x1b[31m:fleet.example",
+        "@a\n:fleet.example",
+        "@a\r:fleet.example",
+        "@a\0:fleet.example",
+        "@a b:fleet.example",
+        "@a..b:fleet.example",
+        "@user:pass@fleet.example",
+        "@a/b:fleet.example",
+        "@a\\b:fleet.example",
+        "@a?q=1:fleet.example",
+        "@a#frag:fleet.example",
+        "@a%20:fleet.example",
+        "@a'b:fleet.example",
+        "@a\"b:fleet.example",
+        "@a`b:fleet.example",
+        "@Upper:fleet.example",
+        "#room:fleet.example",
+        "seat-alpha",
+    ];
+    for bad in bad_matrix_targets {
+        let mut bad_pol = policy.clone();
+        bad_pol.channels.insert(
+            "seat-alpha".to_string(),
+            vec![ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: bad.to_string(),
+            }],
+        );
+        assert_eq!(
+            build_compiled_policy(&topo, &bad_pol).err(),
+            Some(AppError::PolicyInvalid),
+            "expected PolicyInvalid for bad matrix target {bad:?}"
+        );
+    }
+
+    // 7. Guest gateway channel rules: curator_host forbidden, internal seat ID substring
+    // in localpart OR DNS server name forbidden, and public/private Matrix overlap forbidden!
+    let mut gw_host = policy.clone();
+    gw_host.gateways[0].channels = vec![ChannelEndpoint {
+        kind: ChannelKind::CuratorHost,
+        target: "seat-gw".to_string(),
+    }];
+    assert_eq!(
+        build_compiled_policy(&topo, &gw_host).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    for leaky_gw in [
+        "@seat-gw:public.example",
+        "!SEAT-GW-help:public.example",
+        "@help:seat-gw.public.example",
+        "!help:seat-gw.public.example:8448",
+        "@seat-alpha:public.example",
+        "@help:seat-root.public.example",
+    ] {
+        let mut bad_gw = policy.clone();
+        bad_gw.gateways[0].channels = vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: leaky_gw.to_string(),
+        }];
+        assert_eq!(
+            build_compiled_policy(&topo, &bad_gw).err(),
+            Some(AppError::PolicyInvalid),
+            "expected PolicyInvalid for leaky gateway channel {leaky_gw:?}"
+        );
+    }
+
+    let mut overlap_gw = policy.clone();
+    overlap_gw.channels.insert(
+        "seat-alpha".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "!Shared-Room:fleet.example".to_string(),
+        }],
+    );
+    overlap_gw.gateways[0].channels = vec![ChannelEndpoint {
+        kind: ChannelKind::Matrix,
+        target: "!shared-room:fleet.example".to_string(),
+    }];
+    assert_eq!(
+        build_compiled_policy(&topo, &overlap_gw).err(),
+        Some(AppError::PolicyInvalid)
+    );
 
     // Unknown TOML field rejected
     let bad_toml = "schema = \"pulse-policy/v1\"\npolicy_generation = 1\nunknown_flag = true\n";
@@ -406,6 +696,7 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
     // workers, gateways, and guests, then exhaustively verify all 64x64 = 4,096 pairs.
     let mut seats = Vec::with_capacity(64);
     let mut contours: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut channels: BTreeMap<String, Vec<ChannelEndpoint>> = BTreeMap::new();
     let mut grants = Vec::new();
     let mut gateways = Vec::new();
     let mut principals = Vec::new();
@@ -420,6 +711,30 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
         let id = format!("seat-{i:02}");
         let contour = format!("contour-{}", i % 8);
         contours.entry(contour).or_default().push(id.clone());
+
+        if i % 3 == 1 {
+            channels.insert(
+                id.clone(),
+                vec![
+                    ChannelEndpoint {
+                        kind: ChannelKind::Matrix,
+                        target: format!("@s{i:02}:fleet.example"),
+                    },
+                    ChannelEndpoint {
+                        kind: ChannelKind::CuratorHost,
+                        target: id.clone(),
+                    },
+                ],
+            );
+        } else if i % 3 == 2 {
+            channels.insert(
+                id.clone(),
+                vec![ChannelEndpoint {
+                    kind: ChannelKind::Matrix,
+                    target: format!("!room-{i:02}:fleet.example"),
+                }],
+            );
+        }
 
         let (class, supervisor, exec_class) = if i == 0 {
             (SeatClass::Operator, None, ExecutionClass::Owner)
@@ -461,6 +776,10 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
                 guest: id.clone(),
                 gateway: gw_id.clone(),
                 alias,
+                channels: vec![ChannelEndpoint {
+                    kind: ChannelKind::Matrix,
+                    target: format!("!public-lobby-{:02}:gateway.example", i - 16),
+                }],
             });
             grants.push(GrantEntry {
                 from: id.clone(),
@@ -515,15 +834,26 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
         contours,
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
+        channels: channels.clone(),
         grants: grants.clone(),
-        gateways,
+        gateways: gateways.clone(),
         principals,
+        reinstatements: vec![],
     };
 
     let compiled = build_compiled_policy(&topo, &policy)?;
     assert_eq!(compiled.seats.len(), 64);
 
-    // Exhaustive oracle over all 64 x 64 = 4,096 pairs
+    let expected_seat_channels = |seat_id: &str| -> Vec<ChannelEndpoint> {
+        channels.get(seat_id).cloned().unwrap_or_else(|| {
+            vec![ChannelEndpoint {
+                kind: ChannelKind::CuratorHost,
+                target: seat_id.to_string(),
+            }]
+        })
+    };
+
+    // Exhaustive oracle over all 64 x 64 = 4,096 pairs including channel projections
     let mut explicit_obs = [[false; 64]; 64];
     let mut explicit_msg = [[false; 64]; 64];
     for g in &grants {
@@ -538,6 +868,18 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
         let c_usize = usize::from(c);
         let c_seat = &compiled.seats[c_usize];
         let c_view = c_seat.view.as_ref().ok_or("active view")?;
+        if let Some(sup) = &c_view.supervisor {
+            assert_eq!(c_view.supervisor_channels, expected_seat_channels(sup));
+        } else {
+            assert!(c_view.supervisor_channels.is_empty());
+        }
+        for peer in &c_view.peers {
+            if peer.can_message {
+                assert_eq!(peer.channels, expected_seat_channels(&peer.seat));
+            } else {
+                assert!(peer.channels.is_empty());
+            }
+        }
         let obs_mask = pulse_core::visibility::effective_observe_mask(&compiled.graph, c)
             .map_err(AppError::from)?;
         let msg_mask = pulse_core::routing::effective_message_mask(&compiled.graph, c)
@@ -550,7 +892,8 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
             let t_usize = usize::from(t);
             let t_seat = &compiled.seats[t_usize];
             let expected_obs = c == t || explicit_obs[c_usize][t_usize];
-            let expected_msg = c != t && explicit_obs[c_usize][t_usize] && explicit_msg[c_usize][t_usize];
+            let expected_msg =
+                c != t && explicit_obs[c_usize][t_usize] && explicit_msg[c_usize][t_usize];
 
             let actual_obs = pulse_core::visibility::can_observe(&compiled.graph, c, t)
                 .map_err(AppError::from)?;
@@ -578,11 +921,44 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
                 assert_eq!(WireRouteMode::from(dec.mode), loc.mode);
                 if c_seat.class == SeatClass::Guest {
                     assert_eq!(loc.mode, WireRouteMode::GatewayOnly);
+                    let expected_gw = gateways
+                        .iter()
+                        .find(|gw| gw.guest == c_seat.id)
+                        .map(|gw| gw.channels.clone())
+                        .ok_or("missing guest gateway binding")?;
+                    assert_eq!(loc.channels, expected_gw);
+                } else {
+                    assert_eq!(loc.channels, expected_seat_channels(&t_seat.id));
                 }
             }
         }
     }
     assert_eq!(pairs_checked, 4_096);
+
+    // Unbound cooperative fallback withholding check: remove PrincipalBinding from seat-01
+    // (same contour as seat-00; grant to cross-contour isolated seat-25) -> restricted peer & channels withheld!
+    let mut coop_pol = policy.clone();
+    coop_pol.principals.retain(|p| p.seat != "seat-01");
+    coop_pol.contours.entry("contour-0".to_string()).or_default().push("seat-01".to_string());
+    coop_pol.grants.push(GrantEntry {
+        from: "seat-01".to_string(),
+        to: "seat-25".to_string(),
+        observe: true,
+        message: true,
+    });
+    let coop_compiled = build_compiled_policy(&topo, &coop_pol)?;
+    let s01_view = coop_compiled
+        .seats
+        .iter()
+        .find(|s| s.id == "seat-01")
+        .and_then(|s| s.view.as_ref())
+        .ok_or("missing seat-01 view")?;
+    assert_eq!(s01_view.caller.trust_boundary, "same_uid_cooperative");
+    assert!(!s01_view.peers.iter().any(|p| p.seat == "seat-25"));
+    assert_eq!(
+        route_from_view(s01_view, "seat-25").err(),
+        Some(AppError::AccessDenied)
+    );
 
     // Negative core invariant refusals: self-supervision, cycle, message without observe,
     // guest supervising another seat, and unauthorized supervisor.
@@ -641,7 +1017,158 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
     let topo1_path = scratch.path().join("topo1.json");
     let pol1_path = scratch.path().join("pol1.toml");
 
-    let (topo1, pol1) = normative_spec001_fixtures();
+    // Generation 1: opposite-side gateway naming (`seat-a-gw < seat-guest < seat-z-gw`),
+    // plus an observe-only peer `seat-obs` for `seat-alpha`.
+    let topo1 = TopologyExport {
+        schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
+        generation: 1,
+        seats: vec![
+            TopologySeat {
+                id: "seat-root".to_string(),
+                supervisor: None,
+                class: SeatClass::Operator,
+            },
+            TopologySeat {
+                id: "seat-a-gw".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Gateway,
+            },
+            TopologySeat {
+                id: "seat-alpha".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Lead,
+            },
+            TopologySeat {
+                id: "seat-guest".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Guest,
+            },
+            TopologySeat {
+                id: "seat-obs".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Worker,
+            },
+        ],
+    };
+
+    let mut contours1 = BTreeMap::new();
+    contours1.insert(
+        "contour-core".to_string(),
+        vec![
+            "seat-root".to_string(),
+            "seat-a-gw".to_string(),
+            "seat-alpha".to_string(),
+            "seat-obs".to_string(),
+        ],
+    );
+    contours1.insert("contour-guest".to_string(), vec!["seat-guest".to_string()]);
+    let mut channels1 = BTreeMap::new();
+    channels1.insert(
+        "seat-root".to_string(),
+        vec![
+            ChannelEndpoint {
+                kind: ChannelKind::CuratorHost,
+                target: "seat-root".to_string(),
+            },
+            ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: "@root-ops:fleet.example".to_string(),
+            },
+        ],
+    );
+    channels1.insert(
+        "seat-a-gw".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "@gw-internal-a:private.example".to_string(),
+        }],
+    );
+    channels1.insert(
+        "seat-obs".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "@obs-v1:private.example".to_string(),
+        }],
+    );
+    let public_gw_channels = vec![ChannelEndpoint {
+        kind: ChannelKind::Matrix,
+        target: "!public-lobby:gateway.example".to_string(),
+    }];
+    let pol1 = PulsePolicy {
+        schema: SCHEMA_PULSE_POLICY.to_string(),
+        policy_generation: 1,
+        revoked: vec![],
+        contours: contours1,
+        domains: BTreeMap::new(),
+        tools: BTreeMap::new(),
+        channels: channels1,
+        grants: vec![
+            GrantEntry {
+                from: "seat-a-gw".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-alpha".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-alpha".to_string(),
+                to: "seat-obs".to_string(),
+                observe: true,
+                message: false,
+            },
+            GrantEntry {
+                from: "seat-obs".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-guest".to_string(),
+                to: "seat-a-gw".to_string(),
+                observe: true,
+                message: true,
+            },
+        ],
+        gateways: vec![GatewayBinding {
+            guest: "seat-guest".to_string(),
+            gateway: "seat-a-gw".to_string(),
+            alias: "gw-public".to_string(),
+            channels: public_gw_channels.clone(),
+        }],
+        principals: vec![
+            PrincipalBinding {
+                uid: 501,
+                seat: "seat-root".to_string(),
+                execution_class: ExecutionClass::Owner,
+            },
+            PrincipalBinding {
+                uid: 502,
+                seat: "seat-alpha".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+            PrincipalBinding {
+                uid: 503,
+                seat: "seat-a-gw".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+            PrincipalBinding {
+                uid: 504,
+                seat: "seat-guest".to_string(),
+                execution_class: ExecutionClass::Guest,
+            },
+            PrincipalBinding {
+                uid: 505,
+                seat: "seat-obs".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+        ],
+        reinstatements: vec![],
+    };
     write_mode(&topo1_path, &serde_json::to_vec_pretty(&topo1)?, 0o600)?;
     write_mode(&pol1_path, toml::to_string_pretty(&pol1)?.as_bytes(), 0o600)?;
 
@@ -649,11 +1176,15 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
     assert_eq!(s1.active_generation, 1);
 
     let alpha_gen1 = fs::read(store_path.join("generations/gen-00000001/seats/seat-alpha.json"))?;
+    let alpha_prin1 = fs::read(store_path.join("principals/seat-alpha/view.json"))?;
     let guest_gen1 = fs::read(store_path.join("generations/gen-00000001/seats/seat-guest.json"))?;
+    let guest_prin1 = fs::read(store_path.join("principals/seat-guest/view.json"))?;
 
     // Generation 2: insert hidden seats BEFORE and AFTER seat-alpha (shifting indices!),
-    // bump policy_generation to 2, and rebind seat-guest to a NEW internal gateway seat-gw-b
-    // under the SAME public alias "gw-public".
+    // mutate hidden seat channels AND observe-only peer `seat-obs` channels, bump
+    // `policy_generation` to 2, and rebind `seat-guest` from `seat-a-gw` (< seat-guest) to
+    // opposite-side `seat-z-gw` (> seat-guest) with different internal channels under the
+    // IDENTICAL public alias `"gw-public"` and public Matrix channel!
     let mut topo2 = topo1.clone();
     topo2.generation = 2;
     topo2.seats.push(TopologySeat {
@@ -662,7 +1193,7 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
         class: SeatClass::Worker,
     });
     topo2.seats.push(TopologySeat {
-        id: "seat-gw-b".to_string(),
+        id: "seat-z-gw".to_string(),
         supervisor: Some("seat-root".to_string()),
         class: SeatClass::Gateway,
     });
@@ -674,8 +1205,45 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
 
     let mut pol2 = pol1.clone();
     pol2.policy_generation = 2;
+    pol2.contours
+        .entry("contour-core".to_string())
+        .or_default()
+        .extend([
+            "seat-00-hidden".to_string(),
+            "seat-z-gw".to_string(),
+            "seat-zz-hidden".to_string(),
+        ]);
+    pol2.channels.insert(
+        "seat-00-hidden".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "@hidden-before:private.example".to_string(),
+        }],
+    );
+    pol2.channels.insert(
+        "seat-z-gw".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "@gw-internal-z:private.example".to_string(),
+        }],
+    );
+    pol2.channels.insert(
+        "seat-zz-hidden".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "@hidden-after:private.example".to_string(),
+        }],
+    );
+    // Mutate observe-only peer `seat-obs` channel — MUST NOT alter `seat-alpha` view bytes!
+    pol2.channels.insert(
+        "seat-obs".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "@obs-v2-mutated:private.example".to_string(),
+        }],
+    );
     pol2.grants
-        .retain(|g| !(g.from == "seat-guest" && g.to == "seat-gw"));
+        .retain(|g| !(g.from == "seat-guest" && g.to == "seat-a-gw"));
     pol2.grants.push(GrantEntry {
         from: "seat-00-hidden".to_string(),
         to: "seat-root".to_string(),
@@ -683,7 +1251,7 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
         message: true,
     });
     pol2.grants.push(GrantEntry {
-        from: "seat-gw-b".to_string(),
+        from: "seat-z-gw".to_string(),
         to: "seat-root".to_string(),
         observe: true,
         message: true,
@@ -696,14 +1264,15 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
     });
     pol2.grants.push(GrantEntry {
         from: "seat-guest".to_string(),
-        to: "seat-gw-b".to_string(),
+        to: "seat-z-gw".to_string(),
         observe: true,
         message: true,
     });
     pol2.gateways = vec![GatewayBinding {
         guest: "seat-guest".to_string(),
-        gateway: "seat-gw-b".to_string(),
+        gateway: "seat-z-gw".to_string(),
         alias: "gw-public".to_string(),
+        channels: public_gw_channels,
     }];
 
     let topo2_path = scratch.path().join("topo2.json");
@@ -711,15 +1280,24 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
     write_mode(&topo2_path, &serde_json::to_vec_pretty(&topo2)?, 0o600)?;
     write_mode(&pol2_path, toml::to_string_pretty(&pol2)?.as_bytes(), 0o600)?;
 
+    let c2_idx = build_compiled_policy(&topo2, &pol2)?;
+    assert!(c2_idx.seat_index["seat-a-gw"] < c2_idx.seat_index["seat-guest"]);
+    assert!(c2_idx.seat_index["seat-guest"] < c2_idx.seat_index["seat-z-gw"]);
+
     let s2 = compile_store(&topo2_path, &pol2_path, &store_path)?;
     assert_eq!(s2.active_generation, 2);
 
     let alpha_gen2 = fs::read(store_path.join("generations/gen-00000002/seats/seat-alpha.json"))?;
+    let alpha_prin2 = fs::read(store_path.join("principals/seat-alpha/view.json"))?;
     let guest_gen2 = fs::read(store_path.join("generations/gen-00000002/seats/seat-guest.json"))?;
+    let guest_prin2 = fs::read(store_path.join("principals/seat-guest/view.json"))?;
 
-    // Strong end-to-end byte-for-byte noninterference across re-indexing, gen bump, and gateway rebinding!
+    // Strong end-to-end byte-for-byte noninterference across re-indexing, gen bump,
+    // hidden & observe-only channel mutations, and opposite-side gateway rebinding!
     assert_eq!(alpha_gen1, alpha_gen2);
+    assert_eq!(alpha_prin1, alpha_prin2);
     assert_eq!(guest_gen1, guest_gen2);
+    assert_eq!(guest_prin1, guest_prin2);
 
     // Failed compile (supervision cycle) leaves current.json untouched and zero .tmp leftovers
     let mut bad_topo = topo2.clone();
@@ -781,8 +1359,44 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
                 supervisor: Some("seat-alpha".to_string()),
                 class: SeatClass::Worker,
             },
+            TopologySeat {
+                id: "seat-peer".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Worker,
+            },
+            TopologySeat {
+                id: "seat-gw".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Gateway,
+            },
+            TopologySeat {
+                id: "seat-guest".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Guest,
+            },
         ],
     };
+    let mut channels1 = BTreeMap::new();
+    channels1.insert(
+        "seat-alpha".to_string(),
+        vec![
+            ChannelEndpoint {
+                kind: ChannelKind::CuratorHost,
+                target: "seat-alpha".to_string(),
+            },
+            ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: "@alpha-ops:fleet.example".to_string(),
+            },
+        ],
+    );
+    channels1.insert(
+        "seat-peer".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "!peer-room:fleet.example".to_string(),
+        }],
+    );
     let pol1 = PulsePolicy {
         schema: SCHEMA_PULSE_POLICY.to_string(),
         policy_generation: 1,
@@ -790,6 +1404,7 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
         contours: BTreeMap::new(),
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
+        channels: channels1,
         grants: vec![
             GrantEntry {
                 from: "seat-alpha".to_string(),
@@ -803,9 +1418,42 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
                 observe: true,
                 message: true,
             },
+            GrantEntry {
+                from: "seat-beta".to_string(),
+                to: "seat-peer".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-peer".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-gw".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-guest".to_string(),
+                to: "seat-gw".to_string(),
+                observe: true,
+                message: true,
+            },
         ],
-        gateways: vec![],
+        gateways: vec![GatewayBinding {
+            guest: "seat-guest".to_string(),
+            gateway: "seat-gw".to_string(),
+            alias: "gw-public".to_string(),
+            channels: vec![ChannelEndpoint {
+                kind: ChannelKind::Matrix,
+                target: "!public-lobby:gateway.example".to_string(),
+            }],
+        }],
         principals: vec![],
+        reinstatements: vec![],
     };
 
     let topo1_path = scratch.path().join("topo1.json");
@@ -814,21 +1462,45 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
     write_mode(&pol1_path, toml::to_string(&pol1)?.as_bytes(), 0o600)?;
     compile_store(&topo1_path, &pol1_path, &store_path)?;
 
-    // Immediately revoke supervisor seat-alpha even before re-parenting seat-beta!
+    // 1. Revoke supervisor seat-alpha -> clears BOTH supervisor AND supervisor_channels on seat-beta!
     let ledger = revoke_seat(&store_path, "seat-alpha")?;
     assert_eq!(ledger.revocation_epoch, 1);
     assert_eq!(ledger.revoked_seats, vec!["seat-alpha"]);
-
-    // Tombstone immediately fails closed on per-principal view read
     assert_eq!(
         load_and_verify_view(&store_path.join("principals/seat-alpha/view.json")).err(),
         Some(AppError::Revoked)
     );
+    let beta_after_sup_rev =
+        load_and_verify_view(&store_path.join("principals/seat-beta/view.json"))?;
+    assert!(beta_after_sup_rev.supervisor.is_none());
+    assert!(beta_after_sup_rev.supervisor_channels.is_empty());
+
+    // 2. Independently revoke peer seat-peer -> removes seat-peer and its channels from seat-beta!
+    let ledger2 = revoke_seat(&store_path, "seat-peer")?;
+    assert_eq!(ledger2.revocation_epoch, 2);
+    let beta_after_peer_rev =
+        load_and_verify_view(&store_path.join("principals/seat-beta/view.json"))?;
+    assert!(!beta_after_peer_rev.peers.iter().any(|p| p.seat == "seat-peer"));
+    let beta_raw = fs::read_to_string(store_path.join("principals/seat-beta/view.json"))?;
+    assert!(!beta_raw.contains("!peer-room:fleet.example"));
+
+    // 3. Independently revoke gateway seat-gw -> clears gateway (and public gateway channels) on seat-guest!
+    let ledger3 = revoke_seat(&store_path, "seat-gw")?;
+    assert_eq!(ledger3.revocation_epoch, 3);
+    let guest_after_gw_rev =
+        load_and_verify_view(&store_path.join("principals/seat-guest/view.json"))?;
+    assert!(guest_after_gw_rev.gateway.is_none());
+    let guest_raw = fs::read_to_string(store_path.join("principals/seat-guest/view.json"))?;
+    assert!(!guest_raw.contains("!public-lobby:gateway.example"));
 
     // Un-reparented replacement compile fails cleanly without undoing revocation
     let mut bad_pol2 = pol1.clone();
     bad_pol2.policy_generation = 2;
-    bad_pol2.revoked = vec!["seat-alpha".to_string()];
+    bad_pol2.revoked = vec![
+        "seat-alpha".to_string(),
+        "seat-gw".to_string(),
+        "seat-peer".to_string(),
+    ];
     let bad_pol2_path = scratch.path().join("bad-pol2.toml");
     write_mode(&bad_pol2_path, toml::to_string(&bad_pol2)?.as_bytes(), 0o600)?;
     assert_eq!(
@@ -840,7 +1512,9 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
         Some(AppError::Revoked)
     );
 
-    // Valid Generation 2 removes seat-alpha and re-parents seat-beta -> old principal dir deleted
+    // 4. Revocation continuity across recompilation:
+    // Re-parent seat-beta -> seat-root and remove seat-alpha, seat-gw, seat-guest, keeping
+    // seat-peer in topology. Omitting live revocation of seat-peer MUST refuse PolicyInvalid!
     let topo2 = TopologyExport {
         schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
         generation: 2,
@@ -855,37 +1529,348 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
                 supervisor: Some("seat-root".to_string()),
                 class: SeatClass::Worker,
             },
+            TopologySeat {
+                id: "seat-peer".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Worker,
+            },
         ],
     };
-    let pol2 = PulsePolicy {
+    let pol2_omit = PulsePolicy {
         schema: SCHEMA_PULSE_POLICY.to_string(),
         policy_generation: 2,
         revoked: vec![],
         contours: BTreeMap::new(),
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
-        grants: vec![GrantEntry {
-            from: "seat-beta".to_string(),
-            to: "seat-root".to_string(),
-            observe: true,
-            message: true,
-        }],
+        channels: BTreeMap::new(),
+        grants: vec![
+            GrantEntry {
+                from: "seat-beta".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-beta".to_string(),
+                to: "seat-peer".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-peer".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+        ],
         gateways: vec![],
         principals: vec![],
+        reinstatements: vec![],
     };
     let topo2_path = scratch.path().join("topo2.json");
-    let pol2_path = scratch.path().join("pol2.toml");
+    let pol2_omit_path = scratch.path().join("pol2-omit.toml");
     write_mode(&topo2_path, &serde_json::to_vec(&topo2)?, 0o600)?;
-    write_mode(&pol2_path, toml::to_string(&pol2)?.as_bytes(), 0o600)?;
-    let s2 = compile_store(&topo2_path, &pol2_path, &store_path)?;
+    write_mode(
+        &pol2_omit_path,
+        toml::to_string(&pol2_omit)?.as_bytes(),
+        0o600,
+    )?;
+    assert_eq!(
+        compile_store(&topo2_path, &pol2_omit_path, &store_path).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // Wrong expected_revocation_epoch refused
+    let mut pol2_wrong_epoch = pol2_omit.clone();
+    pol2_wrong_epoch.reinstatements = vec![ReinstatementEntry {
+        seat: "seat-peer".to_string(),
+        expected_revocation_epoch: 1,
+    }];
+    let pol2_wrong_path = scratch.path().join("pol2-wrong.toml");
+    write_mode(
+        &pol2_wrong_path,
+        toml::to_string(&pol2_wrong_epoch)?.as_bytes(),
+        0o600,
+    )?;
+    assert_eq!(
+        compile_store(&topo2_path, &pol2_wrong_path, &store_path).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // Exact live epoch (3) reinstatement succeeds, deletes removed seat-alpha, and advances epoch to 4
+    let mut pol2_ok = pol2_omit.clone();
+    pol2_ok.reinstatements = vec![ReinstatementEntry {
+        seat: "seat-peer".to_string(),
+        expected_revocation_epoch: 3,
+    }];
+    let pol2_ok_path = scratch.path().join("pol2-ok.toml");
+    write_mode(&pol2_ok_path, toml::to_string(&pol2_ok)?.as_bytes(), 0o600)?;
+    let s2 = compile_store(&topo2_path, &pol2_ok_path, &store_path)?;
     assert_eq!(s2.active_generation, 2);
     assert!(!store_path.join("principals/seat-alpha/view.json").exists());
+    assert!(load_and_verify_view(&store_path.join("principals/seat-peer/view.json")).is_ok());
+
+    // Revoke seat-peer a SECOND time (epoch advances from 4 to 5) -> reusing stale
+    // reinstatement epoch 3 (or 4) on Gen 3 MUST fail with PolicyInvalid!
+    let ledger5 = revoke_seat(&store_path, "seat-peer")?;
+    assert_eq!(ledger5.revocation_epoch, 5);
+    for stale_epoch in [3u64, 4u64] {
+        let mut pol3_stale = pol2_omit.clone();
+        pol3_stale.policy_generation = 3;
+        pol3_stale.reinstatements = vec![ReinstatementEntry {
+            seat: "seat-peer".to_string(),
+            expected_revocation_epoch: stale_epoch,
+        }];
+        let pol3_path = scratch.path().join(format!("pol3-stale-{stale_epoch}.toml"));
+        write_mode(
+            &pol3_path,
+            toml::to_string(&pol3_stale)?.as_bytes(),
+            0o600,
+        )?;
+        assert_eq!(
+            compile_store(&topo2_path, &pol3_path, &store_path).err(),
+            Some(AppError::PolicyInvalid)
+        );
+    }
 
     // Rollback to gen 1 refused
     assert_eq!(
         compile_store(&topo1_path, &pol1_path, &store_path).err(),
         Some(AppError::GenerationRollback)
     );
+
+    // 5. Legacy `directory-view/v1` store reconciliation and emergency revocation:
+    // Preserves `v1` format (zero channel fields!) AND reapplies cooperative withholding
+    // on an unbound lead's pre-migration `v1` projection!
+    let v1_store = scratch.path().join("legacy-v1-store");
+    let v1_gen_seats = v1_store.join("generations/gen-00000001/seats");
+    fs::create_dir_all(&v1_gen_seats)?;
+    fs::set_permissions(&v1_store, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(
+        v1_store.join("generations"),
+        fs::Permissions::from_mode(0o700),
+    )?;
+    fs::set_permissions(
+        v1_store.join("generations/gen-00000001"),
+        fs::Permissions::from_mode(0o700),
+    )?;
+    fs::set_permissions(&v1_gen_seats, fs::Permissions::from_mode(0o700))?;
+
+    let v1_meta = GenerationMeta {
+        schema: SCHEMA_GENERATION_META.to_string(),
+        policy_generation: 1,
+        topology_generation: 1,
+        seats: vec![
+            MetaSeatRecord {
+                id: "seat-lead".to_string(),
+                index: 0,
+                class: SeatClass::Lead,
+                supervisor: Some("seat-root".to_string()),
+                revoked: false,
+                gateway_alias: None,
+                gateway_target: None,
+                contours: vec!["contour-core".to_string()],
+            },
+            MetaSeatRecord {
+                id: "seat-peer".to_string(),
+                index: 1,
+                class: SeatClass::Worker,
+                supervisor: Some("seat-root".to_string()),
+                revoked: false,
+                gateway_alias: None,
+                gateway_target: None,
+                contours: vec!["contour-core".to_string()],
+            },
+            MetaSeatRecord {
+                id: "seat-restricted".to_string(),
+                index: 2,
+                class: SeatClass::Worker,
+                supervisor: Some("seat-root".to_string()),
+                revoked: false,
+                gateway_alias: None,
+                gateway_target: None,
+                contours: vec!["contour-restricted".to_string()],
+            },
+            MetaSeatRecord {
+                id: "seat-root".to_string(),
+                index: 3,
+                class: SeatClass::Operator,
+                supervisor: None,
+                revoked: false,
+                gateway_alias: None,
+                gateway_target: None,
+                contours: vec!["contour-core".to_string()],
+            },
+        ],
+        raw_observe_masks: vec![0b1110, 0b1000, 0b1000, 0],
+        raw_message_masks: vec![0b1110, 0b1000, 0b1000, 0],
+        principals: vec![
+            PrincipalBinding {
+                uid: 9101,
+                seat: "seat-root".to_string(),
+                execution_class: ExecutionClass::Owner,
+            },
+            PrincipalBinding {
+                uid: 9102,
+                seat: "seat-restricted".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+        ],
+    };
+    let v1_lead_view = DirectoryViewV1 {
+        schema: SCHEMA_DIRECTORY_VIEW_V1.to_string(),
+        caller: CallerSummary {
+            seat: "seat-lead".to_string(),
+            class: SeatClass::Lead,
+            trust_boundary: "same_uid_cooperative".to_string(),
+            adversarial_isolation: false,
+        },
+        supervisor: Some("seat-root".to_string()),
+        gateway: None,
+        peers: vec![
+            PeerEntryV1 {
+                seat: "seat-peer".to_string(),
+                domains: vec![],
+                tools: vec![],
+                can_message: true,
+                readiness: Readiness::Unknown,
+            },
+            PeerEntryV1 {
+                seat: "seat-restricted".to_string(),
+                domains: vec![],
+                tools: vec![],
+                can_message: true,
+                readiness: Readiness::Unknown,
+            },
+        ],
+        visible_peer_count: 2,
+        guide_peers_truncated: false,
+        guide_block: "## Fleet Surroundings\nMe          seat-lead\nSupervisor  seat-root\nPeers       seat-peer, seat-restricted\n".to_string(),
+    };
+    let v1_peer_view = DirectoryViewV1 {
+        schema: SCHEMA_DIRECTORY_VIEW_V1.to_string(),
+        caller: CallerSummary {
+            seat: "seat-peer".to_string(),
+            class: SeatClass::Worker,
+            trust_boundary: "same_uid_cooperative".to_string(),
+            adversarial_isolation: false,
+        },
+        supervisor: Some("seat-root".to_string()),
+        gateway: None,
+        peers: vec![],
+        visible_peer_count: 0,
+        guide_peers_truncated: false,
+        guide_block: "## Fleet Surroundings\nMe          seat-peer\nSupervisor  seat-root\n".to_string(),
+    };
+    let v1_restricted_view = DirectoryViewV1 {
+        schema: SCHEMA_DIRECTORY_VIEW_V1.to_string(),
+        caller: CallerSummary {
+            seat: "seat-restricted".to_string(),
+            class: SeatClass::Worker,
+            trust_boundary: "os_uid_isolated".to_string(),
+            adversarial_isolation: true,
+        },
+        supervisor: Some("seat-root".to_string()),
+        gateway: None,
+        peers: vec![],
+        visible_peer_count: 0,
+        guide_peers_truncated: false,
+        guide_block: "## Fleet Surroundings\nMe          seat-restricted\nSupervisor  seat-root\n".to_string(),
+    };
+    let v1_root_view = DirectoryViewV1 {
+        schema: SCHEMA_DIRECTORY_VIEW_V1.to_string(),
+        caller: CallerSummary {
+            seat: "seat-root".to_string(),
+            class: SeatClass::Operator,
+            trust_boundary: "owner_admin".to_string(),
+            adversarial_isolation: false,
+        },
+        supervisor: None,
+        gateway: None,
+        peers: vec![],
+        visible_peer_count: 0,
+        guide_peers_truncated: false,
+        guide_block: "## Fleet Surroundings\nMe          seat-root\n".to_string(),
+    };
+
+    write_mode(
+        &v1_gen_seats.join("seat-lead.json"),
+        &serde_json::to_vec_pretty(&v1_lead_view)?,
+        0o600,
+    )?;
+    write_mode(
+        &v1_gen_seats.join("seat-peer.json"),
+        &serde_json::to_vec_pretty(&v1_peer_view)?,
+        0o600,
+    )?;
+    write_mode(
+        &v1_gen_seats.join("seat-restricted.json"),
+        &serde_json::to_vec_pretty(&v1_restricted_view)?,
+        0o600,
+    )?;
+    write_mode(
+        &v1_gen_seats.join("seat-root.json"),
+        &serde_json::to_vec_pretty(&v1_root_view)?,
+        0o600,
+    )?;
+    write_mode(
+        &v1_store.join("generations/gen-00000001/meta.json"),
+        &serde_json::to_vec(&v1_meta)?,
+        0o600,
+    )?;
+    let v1_rev = RevocationLedger {
+        schema: SCHEMA_REVOCATIONS.to_string(),
+        revocation_epoch: 0,
+        revoked_seats: vec![],
+    };
+    write_mode(
+        &v1_store.join("generations/gen-00000001/revocations.json"),
+        &serde_json::to_vec_pretty(&v1_rev)?,
+        0o600,
+    )?;
+    write_mode(
+        &v1_store.join("revocations.json"),
+        &serde_json::to_vec_pretty(&v1_rev)?,
+        0o600,
+    )?;
+    let v1_cur = StoreCurrent {
+        schema: SCHEMA_STORE_CURRENT.to_string(),
+        active_generation: 1,
+        generation_dir: "gen-00000001".to_string(),
+    };
+    write_mode(
+        &v1_store.join("current.json"),
+        &serde_json::to_vec_pretty(&v1_cur)?,
+        0o600,
+    )?;
+
+    // Reconcile on legacy v1 store: preserves v1 schema (zero channel fields!) AND strips
+    // restricted cross-contour/isolated seat-restricted from unbound lead's regenerated export!
+    reconcile_store(&v1_store)?;
+    let v1_lead_raw = fs::read_to_string(v1_store.join("principals/seat-lead/view.json"))?;
+    assert!(v1_lead_raw.contains("\"directory-view/v1\""));
+    assert!(!v1_lead_raw.contains("channels"));
+    assert!(!v1_lead_raw.contains("seat-restricted"));
+    let v1_lead_loaded = load_and_verify_view(&v1_store.join("principals/seat-lead/view.json"))?;
+    assert_eq!(v1_lead_loaded.schema, SCHEMA_DIRECTORY_VIEW_V1);
+    assert_eq!(v1_lead_loaded.peers.len(), 1);
+    assert_eq!(v1_lead_loaded.peers[0].seat, "seat-peer");
+
+    // Emergency revoke on legacy v1 store: writes tombstone for seat-peer, keeps v1 format on seat-lead!
+    revoke_seat(&v1_store, "seat-peer")?;
+    assert_eq!(
+        load_and_verify_view(&v1_store.join("principals/seat-peer/view.json")).err(),
+        Some(AppError::Revoked)
+    );
+    let v1_lead_raw2 = fs::read_to_string(v1_store.join("principals/seat-lead/view.json"))?;
+    assert!(v1_lead_raw2.contains("\"directory-view/v1\""));
+    assert!(!v1_lead_raw2.contains("channels"));
+    assert!(!v1_lead_raw2.contains("seat-peer"));
+    assert!(!v1_lead_raw2.contains("seat-restricted"));
+    let v1_lead_loaded2 = load_and_verify_view(&v1_store.join("principals/seat-lead/view.json"))?;
+    assert_eq!(v1_lead_loaded2.schema, SCHEMA_DIRECTORY_VIEW_V1);
+    assert!(v1_lead_loaded2.peers.is_empty());
 
     Ok(())
 }
@@ -1029,6 +2014,10 @@ fn cp_pol_post_staging_fault_preserves_prior_generation() -> Result<(), Box<dyn 
     });
     let mut pol2 = pol1.clone();
     pol2.policy_generation = 2;
+    pol2.contours
+        .entry("contour-core".to_string())
+        .or_default()
+        .push("seat-beta".to_string());
     pol2.grants.push(GrantEntry {
         from: "seat-beta".to_string(),
         to: "seat-root".to_string(),
@@ -1096,6 +2085,10 @@ fn cp_pol_crash_recovery_reconcile_store() -> Result<(), Box<dyn std::error::Err
     });
     let mut pol2 = pol1;
     pol2.policy_generation = 2;
+    pol2.contours
+        .entry("contour-core".to_string())
+        .or_default()
+        .push("seat-beta".to_string());
     pol2.grants.push(GrantEntry {
         from: "seat-beta".to_string(),
         to: "seat-root".to_string(),
@@ -1273,6 +2266,7 @@ fn cp_pol_post_commit_pre_revocations_crash_consistent_snapshot()
         contours: BTreeMap::new(),
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
+        channels: BTreeMap::new(),
         grants: vec![
             GrantEntry {
                 from: "seat-alpha".to_string(),
@@ -1311,6 +2305,7 @@ fn cp_pol_post_commit_pre_revocations_crash_consistent_snapshot()
                 execution_class: ExecutionClass::IsolatedWorker,
             },
         ],
+        reinstatements: vec![],
     };
 
     let store_a = scratch.path().join("store-a");
@@ -1428,6 +2423,7 @@ fn cp_pol_missing_current_preserves_existing_history_and_fails_closed()
         contours: BTreeMap::new(),
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
+        channels: BTreeMap::new(),
         grants: vec![GrantEntry {
             from: "seat-alpha".to_string(),
             to: "seat-root".to_string(),
@@ -1447,6 +2443,7 @@ fn cp_pol_missing_current_preserves_existing_history_and_fails_closed()
                 execution_class: ExecutionClass::IsolatedWorker,
             },
         ],
+        reinstatements: vec![],
     };
     let mut pol2 = pol1.clone();
     pol2.policy_generation = 2;
@@ -1539,6 +2536,7 @@ fn cp_pol_concurrent_publication_reader_snapshot_consistency()
         contours: BTreeMap::new(),
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
+        channels: BTreeMap::new(),
         grants: vec![
             GrantEntry {
                 from: "seat-alpha".to_string(),
@@ -1577,6 +2575,14 @@ fn cp_pol_concurrent_publication_reader_snapshot_consistency()
                 execution_class: ExecutionClass::IsolatedWorker,
             },
         ],
+        reinstatements: if !beta_revoked && policy_gen >= 3 {
+            vec![ReinstatementEntry {
+                seat: "seat-beta".to_string(),
+                expected_revocation_epoch: policy_gen - 2,
+            }]
+        } else {
+            vec![]
+        },
     };
 
     let topo_path = scratch.path().join("topo.json");
@@ -1706,9 +2712,11 @@ proptest! {
             contours: BTreeMap::new(),
             domains: BTreeMap::new(),
             tools: BTreeMap::new(),
+            channels: BTreeMap::new(),
             grants: grants1.clone(),
             gateways: vec![],
             principals: vec![],
+            reinstatements: vec![],
         };
         let Ok(c1) = build_compiled_policy(&topo1, &pol1) else {
             return Err(TestCaseError::fail("valid graph 1 failed to compile"));

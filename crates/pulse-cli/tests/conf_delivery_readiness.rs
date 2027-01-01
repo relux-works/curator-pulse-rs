@@ -112,7 +112,12 @@ fn delivery_fixture(
     let mut contours = BTreeMap::new();
     contours.insert(
         "contour-core".to_string(),
-        vec!["seat-root".to_string(), "seat-alpha".to_string()],
+        vec![
+            "seat-root".to_string(),
+            "seat-alpha".to_string(),
+            "seat-obs".to_string(),
+            "seat-hidden".to_string(),
+        ],
     );
     contours.insert(
         "contour-restricted".to_string(),
@@ -139,6 +144,7 @@ fn delivery_fixture(
         contours,
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
+        channels: BTreeMap::new(),
         grants: vec![
             GrantEntry {
                 from: "seat-alpha".to_string(),
@@ -193,6 +199,7 @@ fn delivery_fixture(
             guest: "seat-guest".to_string(),
             gateway: "seat-gw".to_string(),
             alias: "gw-public".to_string(),
+            channels: vec![],
         }],
         principals: vec![
             PrincipalBinding {
@@ -221,6 +228,7 @@ fn delivery_fixture(
                 execution_class: ExecutionClass::Guest,
             },
         ],
+        reinstatements: vec![],
     };
 
     (topology, policy)
@@ -577,9 +585,11 @@ fn cp_deliv_004_release_latency_rss_and_zero_subprocess_budgets()
         contours: BTreeMap::new(),
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
+        channels: BTreeMap::new(),
         grants,
         gateways: vec![],
         principals: vec![],
+        reinstatements: vec![],
     };
 
     let compiled = build_compiled_policy(&topo, &pol)?;

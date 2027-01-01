@@ -15,10 +15,10 @@ use pulse_cli::custody::read_regular_file_anchored;
 use pulse_cli::error::AppError;
 use pulse_cli::peercred::VerifiedPeerUid;
 use pulse_cli::schema::{
-    AttachmentRequest, AttachmentResponse, AttachmentStatus, DeliveryRefusalCode, ExecutionClass,
-    GatewayBinding, GrantEntry, MAX_POLICY_FILE_BYTES, PROTOCOL_ATTACHMENT_PROVIDER,
-    PrincipalBinding, PulsePolicy, SCHEMA_PULSE_POLICY, SCHEMA_TOPOLOGY_EXPORT, SLOT_DIRECTORY,
-    SeatClass, TopologyExport, TopologySeat,
+    AttachmentRequest, AttachmentResponse, AttachmentStatus, ChannelEndpoint, ChannelKind,
+    DeliveryRefusalCode, ExecutionClass, GatewayBinding, GrantEntry, MAX_POLICY_FILE_BYTES,
+    PROTOCOL_ATTACHMENT_PROVIDER, PrincipalBinding, PulsePolicy, SCHEMA_PULSE_POLICY,
+    SCHEMA_TOPOLOGY_EXPORT, SLOT_DIRECTORY, SeatClass, TopologyExport, TopologySeat,
 };
 
 static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -117,6 +117,7 @@ fn build_fixture(my_uid: u32, alpha_exec: ExecutionClass) -> (TopologyExport, Pu
         contours,
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
+        channels: BTreeMap::new(),
         grants: vec![
             GrantEntry {
                 from: "seat-alpha".to_string(),
@@ -159,6 +160,7 @@ fn build_fixture(my_uid: u32, alpha_exec: ExecutionClass) -> (TopologyExport, Pu
             guest: "seat-guest".to_string(),
             gateway: "seat-gw".to_string(),
             alias: "gw-public".to_string(),
+            channels: vec![],
         }],
         principals: vec![
             PrincipalBinding {
@@ -192,6 +194,7 @@ fn build_fixture(my_uid: u32, alpha_exec: ExecutionClass) -> (TopologyExport, Pu
                 execution_class: ExecutionClass::Guest,
             },
         ],
+        reinstatements: vec![],
     };
     (topology, policy)
 }
@@ -454,6 +457,176 @@ fn cp_auth_003_execution_class_isolation_and_ambiguous_denial()
         iso_hidden.refusal_code,
         Some(DeliveryRefusalCode::AccessDenied)
     );
+
+    // 1c. Unbound cooperative fallback (no PrincipalBinding on seat-alpha, classified as
+    // same_uid_cooperative) MUST withhold restricted cross-contour, isolated, gateway, and
+    // guest targets (and their channels!) identically to explicit same_uid_lead.
+    let (mut topo_unbound, mut pol_unbound) = build_fixture(my_uid, ExecutionClass::SameUidLead);
+    topo_unbound.seats.push(TopologySeat {
+        id: "seat-cross-unbound".to_string(),
+        supervisor: Some("seat-root".to_string()),
+        class: SeatClass::Worker,
+    });
+    pol_unbound
+        .contours
+        .entry("contour-restricted".to_string())
+        .or_default()
+        .push("seat-cross-unbound".to_string());
+    pol_unbound.principals.retain(|p| p.seat != "seat-alpha");
+    pol_unbound.principals.push(PrincipalBinding {
+        uid: my_uid.wrapping_add(106),
+        seat: "seat-cross-unbound".to_string(),
+        execution_class: ExecutionClass::IsolatedWorker,
+    });
+    pol_unbound.grants.push(GrantEntry {
+        from: "seat-cross-unbound".to_string(),
+        to: "seat-root".to_string(),
+        observe: true,
+        message: true,
+    });
+    pol_unbound.grants.push(GrantEntry {
+        from: "seat-alpha".to_string(),
+        to: "seat-cross-unbound".to_string(),
+        observe: true,
+        message: true,
+    });
+    pol_unbound.grants.push(GrantEntry {
+        from: "seat-alpha".to_string(),
+        to: "seat-gw".to_string(),
+        observe: true,
+        message: true,
+    });
+    pol_unbound.channels.insert(
+        "seat-restricted".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "@restricted:secret.example".to_string(),
+        }],
+    );
+    pol_unbound.channels.insert(
+        "seat-gw".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "@gateway-priv:secret.example".to_string(),
+        }],
+    );
+    pol_unbound.channels.insert(
+        "seat-cross-unbound".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "@cross-priv:secret.example".to_string(),
+        }],
+    );
+    let topo_unbound_path = scratch.path().join("topo-unbound.json");
+    let pol_unbound_path = scratch.path().join("pol-unbound.toml");
+    let store_unbound = scratch.path().join("store-unbound");
+    write_mode(&topo_unbound_path, &serde_json::to_vec(&topo_unbound)?, 0o600)?;
+    write_mode(
+        &pol_unbound_path,
+        toml::to_string(&pol_unbound)?.as_bytes(),
+        0o600,
+    )?;
+    compile_store(&topo_unbound_path, &pol_unbound_path, &store_unbound)?;
+
+    let unbound_view_path = store_unbound.join("principals/seat-alpha/view.json");
+    let raw_unbound = fs::read_to_string(&unbound_view_path)?;
+    assert!(!raw_unbound.contains("seat-restricted"));
+    assert!(!raw_unbound.contains("seat-cross-unbound"));
+    assert!(!raw_unbound.contains("seat-gw"));
+    assert!(!raw_unbound.contains("secret.example"));
+    let unbound_view = load_and_verify_view(&unbound_view_path)?;
+    assert_eq!(unbound_view.caller.trust_boundary, "same_uid_cooperative");
+    assert!(!unbound_view.caller.adversarial_isolation);
+    assert_eq!(unbound_view.supervisor.as_deref(), Some("seat-root"));
+    assert_eq!(unbound_view.visible_peer_count, 0);
+    assert!(unbound_view.peers.is_empty());
+
+    // 1d. Purely cross-contour withholding on unbound cooperative lead even when target is NOT isolated
+    let pure_cross_topo = TopologyExport {
+        schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
+        generation: 1,
+        seats: vec![
+            TopologySeat {
+                id: "seat-root-a".to_string(),
+                supervisor: None,
+                class: SeatClass::Operator,
+            },
+            TopologySeat {
+                id: "seat-root-b".to_string(),
+                supervisor: None,
+                class: SeatClass::Operator,
+            },
+            TopologySeat {
+                id: "seat-lead-a".to_string(),
+                supervisor: Some("seat-root-a".to_string()),
+                class: SeatClass::Lead,
+            },
+            TopologySeat {
+                id: "seat-worker-b".to_string(),
+                supervisor: Some("seat-root-b".to_string()),
+                class: SeatClass::Worker,
+            },
+        ],
+    };
+    let mut pure_contours = BTreeMap::new();
+    pure_contours.insert(
+        "contour-a".to_string(),
+        vec!["seat-root-a".to_string(), "seat-lead-a".to_string()],
+    );
+    pure_contours.insert(
+        "contour-b".to_string(),
+        vec!["seat-root-b".to_string(), "seat-worker-b".to_string()],
+    );
+    let mut pure_channels = BTreeMap::new();
+    pure_channels.insert(
+        "seat-worker-b".to_string(),
+        vec![ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "@worker-b:contour-b.example".to_string(),
+        }],
+    );
+    let pure_cross_pol = PulsePolicy {
+        schema: SCHEMA_PULSE_POLICY.to_string(),
+        policy_generation: 1,
+        revoked: vec![],
+        contours: pure_contours,
+        domains: BTreeMap::new(),
+        tools: BTreeMap::new(),
+        channels: pure_channels,
+        grants: vec![
+            GrantEntry {
+                from: "seat-lead-a".to_string(),
+                to: "seat-root-a".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-lead-a".to_string(),
+                to: "seat-worker-b".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-worker-b".to_string(),
+                to: "seat-root-b".to_string(),
+                observe: true,
+                message: true,
+            },
+        ],
+        gateways: vec![],
+        principals: vec![],
+        reinstatements: vec![],
+    };
+    let compiled_pure = build_compiled_policy(&pure_cross_topo, &pure_cross_pol)?;
+    let lead_a_view = compiled_pure
+        .seats
+        .iter()
+        .find(|s| s.id == "seat-lead-a")
+        .and_then(|s| s.view.as_ref())
+        .ok_or("missing lead-a view")?;
+    assert_eq!(lead_a_view.caller.trust_boundary, "same_uid_cooperative");
+    assert!(lead_a_view.peers.is_empty());
+    assert!(!lead_a_view.guide_block.contains("seat-worker-b"));
 
     // 2. Duplicate UID across two isolated_worker/guest principals refuses CallerAmbiguous
     let mut dup_pol = policy.clone();
@@ -735,6 +908,7 @@ fn appsec_pentest_remediation_regressions() -> Result<(), Box<dyn std::error::Er
         guest: "seat-guest".to_string(),
         gateway: "seat-gw".to_string(),
         alias: "seat-gw".to_string(),
+        channels: vec![],
     }];
     assert_eq!(
         build_compiled_policy(&topo, &bad_alias_policy).err(),

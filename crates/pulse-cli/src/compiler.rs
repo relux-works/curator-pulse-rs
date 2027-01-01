@@ -6,7 +6,7 @@ use pulse_core::{
     LabelBuf, MAX_GUIDE_BYTES, MAX_GUIDE_PEERS, MAX_LABEL_BYTES, MAX_SEATS, NO_SEAT, PolicyGraph,
     ProjectedView,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::custody::{
     DirHandle, read_regular_file_anchored, read_view_file_anchored, validate_single_component,
@@ -14,13 +14,16 @@ use crate::custody::{
 use crate::error::AppError;
 use crate::peercred::VerifiedPeerUid;
 use crate::schema::{
-    CallerSummary, DeliveryAuthDecision, DeliveryRefusalCode, DirectoryRevoked, DirectoryView,
-    ExecutionClass, GatewayView, GenerationMeta, LocalRouteOutput, MAX_DOMAINS_PER_SEAT,
-    MAX_POLICY_FILE_BYTES, MAX_TOOLS_PER_SEAT, MetaSeatRecord, PeerEntry, PrincipalBinding,
-    PulsePolicy, ROUTE_MODE_GATEWAY_ONLY, Readiness, RevocationLedger, SCHEMA_DELIVERY_AUTH,
-    SCHEMA_DIRECTORY_REVOKED, SCHEMA_DIRECTORY_VIEW, SCHEMA_GENERATION_META, SCHEMA_PULSE_POLICY,
-    SCHEMA_REVOCATIONS, SCHEMA_STORE_CURRENT, SCHEMA_TOPOLOGY_EXPORT, SeatClass,
-    SimulateRouteOutput, StoreCurrent, TopologyExport, label_from_str,
+    CallerSummary, ChannelEndpoint, ChannelKind, DeliveryAuthDecision, DeliveryRefusalCode,
+    DirectoryRevoked, DirectoryView, DirectoryViewV1, ExecutionClass, GatewayView, GenerationMeta,
+    LocalRouteOutput, MAX_CHANNELS_PER_SEAT, MAX_DOMAINS_PER_SEAT, MAX_POLICY_FILE_BYTES,
+    MAX_TOOLS_PER_SEAT, MetaSeatRecord, PeerEntry, PrincipalBinding, PulsePolicy,
+    ROUTE_MODE_GATEWAY_ONLY, Readiness, ReinstatementEntry, RevocationLedger,
+    SCHEMA_DELIVERY_AUTH, SCHEMA_DIRECTORY_REVOKED, SCHEMA_DIRECTORY_VIEW_V1,
+    SCHEMA_DIRECTORY_VIEW_V2, SCHEMA_GENERATION_META, SCHEMA_PULSE_POLICY, SCHEMA_REVOCATIONS,
+    SCHEMA_STORE_CURRENT, SCHEMA_TOPOLOGY_EXPORT, SeatClass, SimulateRouteOutput, StoreCurrent,
+    TopologyExport, WireRouteMode, label_from_str, validate_channel_list_order_unique,
+    validate_gateway_channel_endpoint, validate_seat_channel_endpoint,
 };
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -30,18 +33,41 @@ const EMPTY_LABEL: LabelBuf = LabelBuf {
     len: 0,
 };
 
-/// Shared restricted-target predicate for `ExecutionClass::SameUidLead` used by
-/// BOTH directory projection compilation (`build_compiled_policy`) and delivery
-/// authorization (`rebuild_graph_from_meta` / `authorize_delivery_for_peer`).
-fn is_restricted_for_same_uid_lead(
+/// Determine whether a seat executes in the cooperative same-UID boundary
+/// (either explicitly bound as `SameUidLead`, or an unbound non-Operator
+/// non-Guest fallback seat classified as `same_uid_cooperative`).
+fn is_cooperative_seat(seat_class: SeatClass, binding: Option<&PrincipalBinding>) -> bool {
+    match binding {
+        Some(b) => b.execution_class == ExecutionClass::SameUidLead,
+        None => matches!(
+            seat_class,
+            SeatClass::Lead | SeatClass::Worker | SeatClass::Gateway
+        ),
+    }
+}
+
+/// Shared restricted-target predicate for cooperative seats (`SameUidLead` and
+/// unbound cooperative fallback seats) used across projection compilation,
+/// delivery authorization, and legacy `v1` store reconciliation/revocation.
+fn is_restricted_for_cooperative_seat(
+    caller_class: SeatClass,
+    caller_binding: Option<&PrincipalBinding>,
     caller_contours: &BTreeSet<&str>,
     target_contours: &BTreeSet<&str>,
     target_class: SeatClass,
     target_isolated: bool,
 ) -> bool {
-    let crosses_contour = caller_contours.is_empty()
-        || target_contours.is_empty()
-        || !target_contours.is_subset(caller_contours);
+    if !is_cooperative_seat(caller_class, caller_binding) {
+        return false;
+    }
+    let explicit_same_uid_lead =
+        caller_binding.is_some_and(|p| p.execution_class == ExecutionClass::SameUidLead);
+    let crosses_contour = (explicit_same_uid_lead
+        || !caller_contours.is_empty()
+        || !target_contours.is_empty())
+        && (caller_contours.is_empty()
+            || target_contours.is_empty()
+            || !target_contours.is_subset(caller_contours));
     target_isolated
         || crosses_contour
         || matches!(target_class, SeatClass::Guest | SeatClass::Gateway)
@@ -71,6 +97,7 @@ pub struct CompiledPolicy {
     pub raw_message_masks: Vec<u64>,
     pub principals: Vec<PrincipalBinding>,
     pub revoked_seats: Vec<String>,
+    pub reinstatements: Vec<ReinstatementEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -135,7 +162,7 @@ fn normalize_attr_map(
 }
 
 /// Pure in-memory compiler turning `topology-export/v1` + `pulse-policy/v1` into
-/// a verified `PolicyGraph` and canonical per-seat `directory-view/v1` projections.
+/// a verified `PolicyGraph` and canonical per-seat `directory-view/v2` projections.
 pub fn build_compiled_policy(
     topology: &TopologyExport,
     policy: &PulsePolicy,
@@ -201,6 +228,20 @@ pub fn build_compiled_policy(
         revoked_mask |= bit_of(idx);
     }
 
+    let mut reinstatement_seats = BTreeSet::new();
+    for entry in &policy.reinstatements {
+        let _ = label_from_str(&entry.seat)?;
+        if !seat_index.contains_key(&entry.seat) {
+            return Err(AppError::UnknownSeatRef);
+        }
+        if !reinstatement_seats.insert(entry.seat.clone()) {
+            return Err(AppError::PolicyInvalid);
+        }
+        if revoked_set.contains(&entry.seat) {
+            return Err(AppError::PolicyInvalid);
+        }
+    }
+
     let mut seat_contours: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (contour, members) in &policy.contours {
         let _ = label_from_str(contour)?;
@@ -219,8 +260,50 @@ pub fn build_compiled_policy(
     let domains_map = normalize_attr_map(&policy.domains, &seat_index, MAX_DOMAINS_PER_SEAT)?;
     let tools_map = normalize_attr_map(&policy.tools, &seat_index, MAX_TOOLS_PER_SEAT)?;
 
+    for (seat_id, endpoints) in &policy.channels {
+        let _ = label_from_str(seat_id)?;
+        if !seat_index.contains_key(seat_id) {
+            return Err(AppError::UnknownSeatRef);
+        }
+        validate_channel_list_order_unique(endpoints, 1, MAX_CHANNELS_PER_SEAT)?;
+        for ep in endpoints {
+            validate_seat_channel_endpoint(ep, seat_id)?;
+        }
+    }
+    let mut effective_channels: BTreeMap<String, Vec<ChannelEndpoint>> = BTreeMap::new();
+    for seat in &sorted_seats {
+        let endpoints = if let Some(configured) = policy.channels.get(&seat.id) {
+            configured.clone()
+        } else {
+            vec![ChannelEndpoint {
+                kind: ChannelKind::CuratorHost,
+                target: seat.id.clone(),
+            }]
+        };
+        effective_channels.insert(seat.id.clone(), endpoints);
+    }
+
+    let internal_seat_ids: Vec<&str> = sorted_seats
+        .iter()
+        .filter(|s| s.class != SeatClass::Guest)
+        .map(|s| s.id.as_str())
+        .collect();
+    let mut internal_matrix_endpoints: BTreeSet<String> = BTreeSet::new();
+    for seat in &sorted_seats {
+        if seat.class == SeatClass::Guest {
+            continue;
+        }
+        if let Some(chans) = effective_channels.get(&seat.id) {
+            for ep in chans {
+                if ep.kind == ChannelKind::Matrix {
+                    internal_matrix_endpoints.insert(ep.target.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+
     let mut gateway_target = [NO_SEAT; MAX_SEATS];
-    let mut guest_alias_map: BTreeMap<u8, (String, String)> = BTreeMap::new();
+    let mut guest_alias_map: BTreeMap<u8, (String, String, Vec<ChannelEndpoint>)> = BTreeMap::new();
     for gw in &policy.gateways {
         let _ = label_from_str(&gw.guest)?;
         let _ = label_from_str(&gw.gateway)?;
@@ -234,8 +317,25 @@ pub fn build_compiled_policy(
         let Some(&gw_idx) = seat_index.get(&gw.gateway) else {
             return Err(AppError::UnknownSeatRef);
         };
+        validate_channel_list_order_unique(&gw.channels, 0, MAX_CHANNELS_PER_SEAT)?;
+        for ep in &gw.channels {
+            validate_gateway_channel_endpoint(ep)?;
+            let target_lower = ep.target.to_ascii_lowercase();
+            if internal_seat_ids
+                .iter()
+                .any(|internal_id| target_lower.contains(internal_id))
+            {
+                return Err(AppError::PolicyInvalid);
+            }
+            if internal_matrix_endpoints.contains(&target_lower) {
+                return Err(AppError::PolicyInvalid);
+            }
+        }
         if guest_alias_map
-            .insert(guest_idx, (gw.alias.clone(), gw.gateway.clone()))
+            .insert(
+                guest_idx,
+                (gw.alias.clone(), gw.gateway.clone(), gw.channels.clone()),
+            )
             .is_some()
         {
             return Err(AppError::PolicyInvalid);
@@ -311,10 +411,11 @@ pub fn build_compiled_policy(
             raw_message_masks[usize::from(from_idx)] |= bit_of(to_idx);
         }
 
-        let caller_is_same_uid_lead = seat_principal
-            .get(&grant.from)
-            .is_some_and(|p| p.execution_class == ExecutionClass::SameUidLead);
-        let withhold_restricted = if caller_is_same_uid_lead && !(grant.message && !grant.observe) {
+        let caller_class = sorted_seats[usize::from(from_idx)].class;
+        let caller_binding = seat_principal.get(&grant.from);
+        let withhold_restricted = if is_cooperative_seat(caller_class, caller_binding)
+            && !(grant.message && !grant.observe)
+        {
             let caller_contours: BTreeSet<&str> = seat_contours
                 .get(&grant.from)
                 .map(|s| s.iter().map(String::as_str).collect())
@@ -327,7 +428,9 @@ pub fn build_compiled_policy(
             let target_isolated = seat_principal
                 .get(&grant.to)
                 .is_some_and(|p| p.execution_class.adversarial_isolation());
-            is_restricted_for_same_uid_lead(
+            is_restricted_for_cooperative_seat(
+                caller_class,
+                caller_binding,
                 &caller_contours,
                 &target_contours,
                 target_class,
@@ -370,10 +473,10 @@ pub fn build_compiled_policy(
             .get(&seat.id)
             .map(|s| s.iter().cloned().collect())
             .unwrap_or_default();
-        let (gw_alias, gw_target) = guest_alias_map
+        let (gw_alias, gw_target, gw_channels) = guest_alias_map
             .get(&idx_u8)
-            .map(|(a, g)| (Some(a.clone()), Some(g.clone())))
-            .unwrap_or((None, None));
+            .map(|(a, g, c)| (Some(a.clone()), Some(g.clone()), c.clone()))
+            .unwrap_or((None, None, Vec::new()));
 
         let view = if is_revoked {
             None
@@ -411,12 +514,21 @@ pub fn build_compiled_policy(
             } else {
                 None
             };
+            let supervisor_channels = if let Some(sup) = &supervisor {
+                effective_channels
+                    .get(sup)
+                    .cloned()
+                    .ok_or(AppError::PolicyInvalid)?
+            } else {
+                Vec::new()
+            };
 
             let gateway = if proj.caller_is_guest && proj.gateway != NO_SEAT {
                 let alias = gw_alias.clone().ok_or(AppError::PolicyInvalid)?;
                 Some(GatewayView {
                     alias,
                     route_mode: ROUTE_MODE_GATEWAY_ONLY.to_string(),
+                    channels: gw_channels.clone(),
                 })
             } else {
                 None
@@ -431,12 +543,22 @@ pub fn build_compiled_policy(
                         return Err(AppError::PolicyInvalid);
                     }
                     let peer_id = &sorted_seats[usize::from(peer_idx)].id;
+                    let can_message = has_bit(proj.messageable_mask, peer_idx);
+                    let channels = if can_message {
+                        effective_channels
+                            .get(peer_id)
+                            .cloned()
+                            .ok_or(AppError::PolicyInvalid)?
+                    } else {
+                        Vec::new()
+                    };
                     peers.push(PeerEntry {
                         seat: peer_id.clone(),
                         domains: domains_map.get(peer_id).cloned().unwrap_or_default(),
                         tools: tools_map.get(peer_id).cloned().unwrap_or_default(),
-                        can_message: has_bit(proj.messageable_mask, peer_idx),
+                        can_message,
                         readiness: Readiness::Unknown,
+                        channels,
                     });
                 }
             }
@@ -469,7 +591,7 @@ pub fn build_compiled_policy(
             )?;
 
             Some(DirectoryView {
-                schema: SCHEMA_DIRECTORY_VIEW.to_string(),
+                schema: SCHEMA_DIRECTORY_VIEW_V2.to_string(),
                 caller: CallerSummary {
                     seat: seat.id.clone(),
                     class: seat.class,
@@ -477,6 +599,7 @@ pub fn build_compiled_policy(
                     adversarial_isolation,
                 },
                 supervisor,
+                supervisor_channels,
                 gateway,
                 visible_peer_count: peers.len(),
                 guide_peers_truncated: proj.peers_truncated,
@@ -508,6 +631,7 @@ pub fn build_compiled_policy(
         raw_message_masks,
         principals: policy.principals.clone(),
         revoked_seats: revoked_set.into_iter().collect(),
+        reinstatements: policy.reinstatements.clone(),
     })
 }
 
@@ -774,12 +898,13 @@ fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
             if base_view.caller.seat != rec.id {
                 return Err(AppError::PrincipalMismatch);
             }
-            let filtered = filter_live_revocations_into_view(
+            let filtered_rev = filter_live_revocations_into_view(
                 base_view,
                 &revoked_set,
                 rec.gateway_target.as_deref(),
             )?;
-            serde_json::to_vec_pretty(&filtered).map_err(|_| AppError::AtomicPublishFailed)?
+            let filtered = filter_cooperative_restricted_into_view(filtered_rev, &meta, rec)?;
+            serialize_directory_view_preserving_version(&filtered)?
         };
         let needs_write = match seat_dir.read_file_bounded("view.json", MAX_POLICY_FILE_BYTES, false) {
             Ok(existing) => existing != expected_bytes,
@@ -840,9 +965,38 @@ pub fn compile_store(
         load_revocation_ledger(&store_dir)?
     };
 
-    let (prior_epoch, prior_revoked) = prior_ledger
-        .map(|l| (l.revocation_epoch, l.revoked_seats))
-        .unwrap_or((0, Vec::new()));
+    let (prior_epoch, prior_revoked) = if let Some(ledger) = prior_ledger {
+        let mut reinstate_map: BTreeMap<&str, u64> = BTreeMap::new();
+        for entry in &compiled.reinstatements {
+            reinstate_map.insert(entry.seat.as_str(), entry.expected_revocation_epoch);
+        }
+        let compiled_revoked_set: BTreeSet<&str> =
+            compiled.revoked_seats.iter().map(String::as_str).collect();
+        let prior_revoked_set: BTreeSet<&str> =
+            ledger.revoked_seats.iter().map(String::as_str).collect();
+
+        for seat in &ledger.revoked_seats {
+            if compiled.seat_index.contains_key(seat)
+                && !compiled_revoked_set.contains(seat.as_str())
+            {
+                match reinstate_map.get(seat.as_str()) {
+                    Some(&expected) if expected == ledger.revocation_epoch => {}
+                    _ => return Err(AppError::PolicyInvalid),
+                }
+            }
+        }
+        for (&seat, &expected_epoch) in &reinstate_map {
+            if !prior_revoked_set.contains(seat) || expected_epoch != ledger.revocation_epoch {
+                return Err(AppError::PolicyInvalid);
+            }
+        }
+        (ledger.revocation_epoch, ledger.revoked_seats)
+    } else {
+        if !compiled.reinstatements.is_empty() {
+            return Err(AppError::PolicyInvalid);
+        }
+        (0, Vec::new())
+    };
     let next_epoch = if prior_revoked != compiled.revoked_seats {
         prior_epoch.saturating_add(1)
     } else {
@@ -1117,13 +1271,13 @@ pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, Ap
         if base_view.caller.seat != rec.id {
             return Err(AppError::PrincipalMismatch);
         }
-        let filtered = filter_live_revocations_into_view(
+        let filtered_rev = filter_live_revocations_into_view(
             base_view,
             &revoked_set,
             rec.gateway_target.as_deref(),
         )?;
-        let updated_bytes =
-            serde_json::to_vec_pretty(&filtered).map_err(|_| AppError::AtomicPublishFailed)?;
+        let filtered = filter_cooperative_restricted_into_view(filtered_rev, &meta, rec)?;
+        let updated_bytes = serialize_directory_view_preserving_version(&filtered)?;
         let peer_dir = principals_dir.ensure_subdir(&rec.id, 0o700, false)?;
         peer_dir.write_file_atomic("view.json", &updated_bytes, 0o640)?;
     }
@@ -1132,10 +1286,12 @@ pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, Ap
     Ok(next_ledger)
 }
 
-pub fn verify_directory_view(view: &DirectoryView) -> Result<(), AppError> {
-    if view.schema != SCHEMA_DIRECTORY_VIEW {
-        return Err(AppError::ViewInvalid);
-    }
+#[derive(Deserialize)]
+struct ViewSchemaPeek {
+    schema: String,
+}
+
+fn verify_directory_view_common(view: &DirectoryView, is_v2: bool) -> Result<(), AppError> {
     let caller_label = label_from_str(&view.caller.seat)?;
     let valid_caller_tuple = match view.caller.class {
         SeatClass::Operator => {
@@ -1184,6 +1340,33 @@ pub fn verify_directory_view(view: &DirectoryView) -> Result<(), AppError> {
         }
     }
 
+    if !is_v2 {
+        if !view.supervisor_channels.is_empty()
+            || view.gateway.as_ref().is_some_and(|gw| !gw.channels.is_empty())
+            || view.peers.iter().any(|p| !p.channels.is_empty())
+        {
+            return Err(AppError::ViewInvalid);
+        }
+    } else {
+        if let Some(sup) = &view.supervisor {
+            validate_channel_list_order_unique(&view.supervisor_channels, 1, MAX_CHANNELS_PER_SEAT)
+                .map_err(|_| AppError::ViewInvalid)?;
+            for ep in &view.supervisor_channels {
+                validate_seat_channel_endpoint(ep, sup).map_err(|_| AppError::ViewInvalid)?;
+            }
+        } else if !view.supervisor_channels.is_empty() {
+            return Err(AppError::ViewInvalid);
+        }
+
+        if let Some(gw) = &view.gateway {
+            validate_channel_list_order_unique(&gw.channels, 0, MAX_CHANNELS_PER_SEAT)
+                .map_err(|_| AppError::ViewInvalid)?;
+            for ep in &gw.channels {
+                validate_gateway_channel_endpoint(ep).map_err(|_| AppError::ViewInvalid)?;
+            }
+        }
+    }
+
     if view.peers.len() != view.visible_peer_count
         || view.peers.len() > MAX_SEATS
         || view.guide_peers_truncated != (view.peers.len() > MAX_GUIDE_PEERS)
@@ -1227,6 +1410,19 @@ pub fn verify_directory_view(view: &DirectoryView) -> Result<(), AppError> {
                 return Err(AppError::ViewInvalid);
             }
             prev_tool = Some(tool.as_str());
+        }
+
+        if is_v2 {
+            if peer.can_message {
+                validate_channel_list_order_unique(&peer.channels, 1, MAX_CHANNELS_PER_SEAT)
+                    .map_err(|_| AppError::ViewInvalid)?;
+                for ep in &peer.channels {
+                    validate_seat_channel_endpoint(ep, &peer.seat)
+                        .map_err(|_| AppError::ViewInvalid)?;
+                }
+            } else if !peer.channels.is_empty() {
+                return Err(AppError::ViewInvalid);
+            }
         }
 
         if idx < MAX_GUIDE_PEERS {
@@ -1278,23 +1474,97 @@ pub fn verify_directory_view(view: &DirectoryView) -> Result<(), AppError> {
     Ok(())
 }
 
+pub fn verify_directory_view(view: &DirectoryView) -> Result<(), AppError> {
+    match view.schema.as_str() {
+        SCHEMA_DIRECTORY_VIEW_V1 => verify_directory_view_common(view, false),
+        SCHEMA_DIRECTORY_VIEW_V2 => verify_directory_view_common(view, true),
+        _ => Err(AppError::ViewInvalid),
+    }
+}
+
 pub fn parse_and_verify_view_bytes(bytes: &[u8]) -> Result<DirectoryView, AppError> {
     if let Ok(revoked) = serde_json::from_slice::<DirectoryRevoked>(bytes)
         && revoked.schema == SCHEMA_DIRECTORY_REVOKED
     {
         return Err(AppError::Revoked);
     }
-    let view: DirectoryView = serde_json::from_slice(bytes).map_err(|_| AppError::ViewInvalid)?;
-    verify_directory_view(&view)?;
-    Ok(view)
+    let peek: ViewSchemaPeek =
+        serde_json::from_slice(bytes).map_err(|_| AppError::ViewInvalid)?;
+    match peek.schema.as_str() {
+        SCHEMA_DIRECTORY_VIEW_V1 => {
+            let v1: DirectoryViewV1 =
+                serde_json::from_slice(bytes).map_err(|_| AppError::ViewInvalid)?;
+            let view = DirectoryView::from(v1);
+            verify_directory_view_common(&view, false)?;
+            Ok(view)
+        }
+        SCHEMA_DIRECTORY_VIEW_V2 => {
+            let view: DirectoryView =
+                serde_json::from_slice(bytes).map_err(|_| AppError::ViewInvalid)?;
+            verify_directory_view_common(&view, true)?;
+            Ok(view)
+        }
+        _ => Err(AppError::ViewInvalid),
+    }
 }
 
-/// Load a `directory-view/v1` file via descriptor-anchored custody, fail closed
-/// on `directory-revoked/v1`, validate all labels via `pulse_core::render::validate_label`,
+/// Load a `directory-view/v2` (or legacy `directory-view/v1`) file via descriptor-anchored
+/// custody, fail closed on `directory-revoked/v1`, validate all labels and channels,
 /// and re-render `guide_block` via `pulse_core::render::render_guide_block` to reject tampering.
 pub fn load_and_verify_view(view_path: &Path) -> Result<DirectoryView, AppError> {
     let bytes = read_view_file_anchored(view_path, MAX_POLICY_FILE_BYTES)?;
     parse_and_verify_view_bytes(&bytes)
+}
+
+fn rerender_view_guide_block(view: &DirectoryView) -> Result<String, AppError> {
+    let caller_label = label_from_str(&view.caller.seat)?;
+    let is_guest = view.caller.class == SeatClass::Guest;
+    let escalation_label = if let Some(sup) = &view.supervisor {
+        label_from_str(sup)?
+    } else if let Some(gw) = &view.gateway {
+        label_from_str(&gw.alias)?
+    } else {
+        EMPTY_LABEL
+    };
+    let mut peer_labels = [EMPTY_LABEL; MAX_GUIDE_PEERS];
+    for (idx, peer) in view.peers.iter().take(MAX_GUIDE_PEERS).enumerate() {
+        peer_labels[idx] = label_from_str(&peer.seat)?;
+    }
+    let guide_peer_count =
+        u8::try_from(view.peers.len().min(MAX_GUIDE_PEERS)).map_err(|_| AppError::ViewInvalid)?;
+    let visible_peer_count =
+        u8::try_from(view.visible_peer_count).map_err(|_| AppError::ViewInvalid)?;
+    let reconstructed = ProjectedView {
+        caller: 0,
+        caller_is_guest: is_guest,
+        supervisor: if !is_guest && view.supervisor.is_some() {
+            1
+        } else {
+            NO_SEAT
+        },
+        gateway: if is_guest && view.gateway.is_some() {
+            1
+        } else {
+            NO_SEAT
+        },
+        visible_mask: 0,
+        peer_mask: 0,
+        messageable_mask: 0,
+        visible_peer_count,
+        peers_truncated: view.guide_peers_truncated,
+        guide_peers: [NO_SEAT; MAX_GUIDE_PEERS],
+        guide_peer_count,
+    };
+    render_guide_string(&reconstructed, &caller_label, &escalation_label, &peer_labels)
+}
+
+fn serialize_directory_view_preserving_version(view: &DirectoryView) -> Result<Vec<u8>, AppError> {
+    if view.schema == SCHEMA_DIRECTORY_VIEW_V1 {
+        let v1 = DirectoryViewV1::from_view(view);
+        serde_json::to_vec_pretty(&v1).map_err(|_| AppError::AtomicPublishFailed)
+    } else {
+        serde_json::to_vec_pretty(view).map_err(|_| AppError::AtomicPublishFailed)
+    }
 }
 
 fn filter_live_revocations_into_view(
@@ -1307,6 +1577,7 @@ fn filter_live_revocations_into_view(
         && revoked_set.contains(sup)
     {
         view.supervisor = None;
+        view.supervisor_channels.clear();
         changed = true;
     }
     if view.gateway.is_some()
@@ -1324,46 +1595,57 @@ fn filter_live_revocations_into_view(
         changed = true;
     }
     if changed {
-        let caller_label = label_from_str(&view.caller.seat)?;
-        let is_guest = view.caller.class == SeatClass::Guest;
-        let escalation_label = if let Some(sup) = &view.supervisor {
-            label_from_str(sup)?
-        } else if let Some(gw) = &view.gateway {
-            label_from_str(&gw.alias)?
-        } else {
-            EMPTY_LABEL
+        view.guide_block = rerender_view_guide_block(&view)?;
+    }
+    Ok(view)
+}
+
+fn filter_cooperative_restricted_into_view(
+    mut view: DirectoryView,
+    meta: &GenerationMeta,
+    caller_rec: &MetaSeatRecord,
+) -> Result<DirectoryView, AppError> {
+    let caller_binding = meta.principals.iter().find(|p| p.seat == caller_rec.id);
+    if !is_cooperative_seat(caller_rec.class, caller_binding) {
+        return Ok(view);
+    }
+    let caller_contours: BTreeSet<&str> = caller_rec.contours.iter().map(String::as_str).collect();
+    let is_restricted = |target_id: &str| -> bool {
+        let Some(target_rec) = meta.seats.iter().find(|s| s.id == target_id) else {
+            return true;
         };
-        let mut peer_labels = [EMPTY_LABEL; MAX_GUIDE_PEERS];
-        for (idx, peer) in view.peers.iter().take(MAX_GUIDE_PEERS).enumerate() {
-            peer_labels[idx] = label_from_str(&peer.seat)?;
-        }
-        let guide_peer_count = u8::try_from(view.peers.len().min(MAX_GUIDE_PEERS))
-            .map_err(|_| AppError::ViewInvalid)?;
-        let visible_peer_count =
-            u8::try_from(view.visible_peer_count).map_err(|_| AppError::ViewInvalid)?;
-        let reconstructed = ProjectedView {
-            caller: 0,
-            caller_is_guest: is_guest,
-            supervisor: if !is_guest && view.supervisor.is_some() {
-                1
-            } else {
-                NO_SEAT
-            },
-            gateway: if is_guest && view.gateway.is_some() {
-                1
-            } else {
-                NO_SEAT
-            },
-            visible_mask: 0,
-            peer_mask: 0,
-            messageable_mask: 0,
-            visible_peer_count,
-            peers_truncated: view.guide_peers_truncated,
-            guide_peers: [NO_SEAT; MAX_GUIDE_PEERS],
-            guide_peer_count,
-        };
-        view.guide_block =
-            render_guide_string(&reconstructed, &caller_label, &escalation_label, &peer_labels)?;
+        let target_contours: BTreeSet<&str> =
+            target_rec.contours.iter().map(String::as_str).collect();
+        let target_isolated = meta.principals.iter().any(|p| {
+            p.seat == target_rec.id && p.execution_class.adversarial_isolation()
+        });
+        is_restricted_for_cooperative_seat(
+            caller_rec.class,
+            caller_binding,
+            &caller_contours,
+            &target_contours,
+            target_rec.class,
+            target_isolated,
+        )
+    };
+
+    let mut changed = false;
+    if let Some(sup) = &view.supervisor
+        && is_restricted(sup)
+    {
+        view.supervisor = None;
+        view.supervisor_channels.clear();
+        changed = true;
+    }
+    let before = view.peers.len();
+    view.peers.retain(|p| !is_restricted(&p.seat));
+    if view.peers.len() != before {
+        view.visible_peer_count = view.peers.len();
+        view.guide_peers_truncated = view.peers.len() > MAX_GUIDE_PEERS;
+        changed = true;
+    }
+    if changed {
+        view.guide_block = rerender_view_guide_block(&view)?;
     }
     Ok(view)
 }
@@ -1425,7 +1707,9 @@ pub fn load_seat_from_store(
     if view.caller.seat != binding.seat {
         return Err(AppError::PrincipalMismatch);
     }
-    filter_live_revocations_into_view(view, &revoked_set, seat_rec.gateway_target.as_deref())
+    let filtered_rev =
+        filter_live_revocations_into_view(view, &revoked_set, seat_rec.gateway_target.as_deref())?;
+    filter_cooperative_restricted_into_view(filtered_rev, &meta, seat_rec)
 }
 
 fn rebuild_graph_from_meta(meta: &GenerationMeta) -> Result<(PolicyGraph, BTreeMap<String, u8>), AppError> {
@@ -1506,10 +1790,8 @@ fn rebuild_graph_from_meta(meta: &GenerationMeta) -> Result<(PolicyGraph, BTreeM
             message_grants[from_i] = raw_msg;
             continue;
         }
-        let caller_is_same_uid_lead = seat_principal
-            .get(caller_rec.id.as_str())
-            .is_some_and(|p| p.execution_class == ExecutionClass::SameUidLead);
-        if !caller_is_same_uid_lead {
+        let caller_binding = seat_principal.get(caller_rec.id.as_str()).copied();
+        if !is_cooperative_seat(caller_rec.class, caller_binding) {
             observe_grants[from_i] = raw_obs;
             message_grants[from_i] = raw_msg;
             continue;
@@ -1528,7 +1810,9 @@ fn rebuild_graph_from_meta(meta: &GenerationMeta) -> Result<(PolicyGraph, BTreeM
             let target_isolated = seat_principal
                 .get(target_rec.id.as_str())
                 .is_some_and(|p| p.execution_class.adversarial_isolation());
-            let withhold = is_restricted_for_same_uid_lead(
+            let withhold = is_restricted_for_cooperative_seat(
+                caller_rec.class,
+                caller_binding,
                 &caller_contours,
                 &target_contours,
                 target_rec.class,
@@ -1792,7 +2076,9 @@ pub fn authorize_delivery_for_peer(
             caller_rec.contours.iter().map(String::as_str).collect();
         let target_contours: BTreeSet<&str> =
             target_rec.contours.iter().map(String::as_str).collect();
-        is_restricted_for_same_uid_lead(
+        is_restricted_for_cooperative_seat(
+            caller_rec.class,
+            Some(binding),
             &caller_contours,
             &target_contours,
             target_rec.class,
@@ -1897,7 +2183,9 @@ pub fn authorize_delivery_for_peer(
             caller_rec.contours.iter().map(String::as_str).collect();
         let target_contours: BTreeSet<&str> =
             target_rec.contours.iter().map(String::as_str).collect();
-        if is_restricted_for_same_uid_lead(
+        if is_restricted_for_cooperative_seat(
+            caller_rec.class,
+            Some(binding),
             &caller_contours,
             &target_contours,
             target_rec.class,
@@ -1924,6 +2212,27 @@ pub fn authorize_delivery_for_peer(
         permitted: true,
         mode: Some(decision.mode.into()),
         refusal_code: None,
+    }
+}
+
+fn select_route_channels(
+    view: &DirectoryView,
+    mode: WireRouteMode,
+    target: &str,
+) -> Vec<ChannelEndpoint> {
+    match mode {
+        WireRouteMode::AskSupervisor => view.supervisor_channels.clone(),
+        WireRouteMode::AskPeer => view
+            .peers
+            .iter()
+            .find(|p| p.seat == target && p.can_message)
+            .map(|p| p.channels.clone())
+            .unwrap_or_default(),
+        WireRouteMode::GatewayOnly => view
+            .gateway
+            .as_ref()
+            .map(|gw| gw.channels.clone())
+            .unwrap_or_default(),
     }
 }
 
@@ -1955,11 +2264,15 @@ pub fn route_from_view(view: &DirectoryView, target: &str) -> Result<LocalRouteO
     )
     .map_err(AppError::from)?;
 
+    let wire_mode = WireRouteMode::from(mode);
+    let channels = select_route_channels(view, wire_mode, target);
+
     Ok(LocalRouteOutput {
         caller: view.caller.seat.clone(),
         target: target.to_string(),
         permitted: true,
-        mode: mode.into(),
+        mode: wire_mode,
+        channels,
     })
 }
 
@@ -1994,20 +2307,30 @@ pub fn simulate_route(
     };
 
     match pulse_core::routing::check_route(&compiled.graph, caller_idx, target_idx) {
-        Ok(dec) => Ok(SimulateRouteOutput {
-            authoritative: false,
-            caller: caller.to_string(),
-            target: target.to_string(),
-            permitted: true,
-            mode: Some(dec.mode.into()),
-            refusal_code: None,
-        }),
+        Ok(dec) => {
+            let wire_mode = WireRouteMode::from(dec.mode);
+            let channels = caller_seat
+                .view
+                .as_ref()
+                .map(|v| select_route_channels(v, wire_mode, target))
+                .unwrap_or_default();
+            Ok(SimulateRouteOutput {
+                authoritative: false,
+                caller: caller.to_string(),
+                target: target.to_string(),
+                permitted: true,
+                mode: Some(wire_mode),
+                channels,
+                refusal_code: None,
+            })
+        }
         Err(err) => Ok(SimulateRouteOutput {
             authoritative: false,
             caller: caller.to_string(),
             target: target.to_string(),
             permitted: false,
             mode: None,
+            channels: Vec::new(),
             refusal_code: Some(AppError::from(err).code().to_string()),
         }),
     }
@@ -2070,6 +2393,7 @@ mod tests {
             contours,
             domains: BTreeMap::new(),
             tools: BTreeMap::new(),
+            channels: BTreeMap::new(),
             grants: vec![
                 GrantEntry {
                     from: "seat-alpha".to_string(),
@@ -2094,6 +2418,7 @@ mod tests {
                 guest: "seat-guest".to_string(),
                 gateway: "seat-gw".to_string(),
                 alias: "gw-public".to_string(),
+                channels: vec![],
             }],
             principals: vec![
                 PrincipalBinding {
@@ -2117,6 +2442,7 @@ mod tests {
                     execution_class: ExecutionClass::Guest,
                 },
             ],
+            reinstatements: vec![],
         };
 
         let topo_path = dir.join("topology.json");
@@ -2242,6 +2568,7 @@ mod tests {
             contours,
             domains: BTreeMap::new(),
             tools: BTreeMap::new(),
+            channels: BTreeMap::new(),
             grants: vec![
                 GrantEntry {
                     from: "seat-coop".to_string(),
@@ -2296,6 +2623,7 @@ mod tests {
                 guest: "seat-guest".to_string(),
                 gateway: "seat-gw".to_string(),
                 alias: "gw-public".to_string(),
+                channels: vec![],
             }],
             principals: vec![
                 PrincipalBinding {
@@ -2334,6 +2662,7 @@ mod tests {
                     execution_class: ExecutionClass::Guest,
                 },
             ],
+            reinstatements: vec![],
         };
 
         let topo_path = dir.join("topology.json");
