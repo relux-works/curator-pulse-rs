@@ -1,5 +1,5 @@
 {
-  "board_seq": 167,
+  "board_seq": 169,
   "edges": [
     {
       "kind": "supports",
@@ -233,10 +233,10 @@
       "entity_id": "ent_qtw6lebbjhvfgtdffgq5v4g7la",
       "file": "specs/CONF-002.md",
       "key": "CONF-002",
-      "rev_id": "rev_7j567co4ae7iajv5hem47k2sdq",
-      "rev_no": 3,
+      "rev_id": "rev_p6v6tfmufwdmstkqotpzrs4t5q",
+      "rev_no": 4,
       "state": "accepted",
-      "support_state": "unsupported",
+      "support_state": "supported",
       "title": "CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite",
       "type": "conformance"
     },

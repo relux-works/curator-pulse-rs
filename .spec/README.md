@@ -3,7 +3,7 @@
 > Generated specification snapshot from published knowledge nodes (accepted, superseded, deprecated, retired). Do not hand-edit; regenerate from the source knowledge board.
 
 - **Project:** `Curator Pulse RS`
-- **Board Sequence (`board_seq`):** `167`
+- **Board Sequence (`board_seq`):** `169`
 - **Published Nodes:** `13` (`21` epistemic edges)
 - **Artifacts:** [SPEC-COMPILED.md](./SPEC-COMPILED.md) · [spec-graph.json](./spec-graph.json) · `./specs/<KEY>.md`
 
@@ -21,6 +21,6 @@
 | [SPEC-003](./specs/SPEC-003.md) | `spec` | `accepted` | `unsupported` | r5 (`rev_brsuaoe2goiopegdf45soudwue`) | SPEC-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 Integration, Guide & CLI |
 | [SPEC-004](./specs/SPEC-004.md) | `spec` | `accepted` | `unsupported` | r5 (`rev_egzlldluii4fg7xpatzjosxyci`) | SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets |
 | [CONF-001](./specs/CONF-001.md) | `conformance` | `accepted` | `supported` | r4 (`rev_gdq3nwz55xaby3qfwvi34oqksy`) | CONF-001: 64x64 Matrix, Landlords, Preferred Channels, Noninterference & Revocation Conformance Suite |
-| [CONF-002](./specs/CONF-002.md) | `conformance` | `accepted` | `unsupported` | r3 (`rev_7j567co4ae7iajv5hem47k2sdq`) | CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite |
+| [CONF-002](./specs/CONF-002.md) | `conformance` | `accepted` | `supported` | r4 (`rev_p6v6tfmufwdmstkqotpzrs4t5q`) | CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite |
 | [CONF-003](./specs/CONF-003.md) | `conformance` | `accepted` | `unsupported` | r4 (`rev_pnlcf6ag5rppmsvpuc72bhvpcm`) | CONF-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 & CLI Conformance Suite |
 | [CONF-004](./specs/CONF-004.md) | `conformance` | `accepted` | `unsupported` | r5 (`rev_fbizslhqj4yiwuf62zg3hteq3q`) | CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite |
