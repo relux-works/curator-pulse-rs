@@ -1,9 +1,9 @@
 # SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets
 
-<!-- spec-sync: key=SPEC-004 type=spec state=accepted rev_no=3 rev_id=rev_ze5jbqzxcmgsxfgsjruegvdwya -->
+<!-- spec-sync: key=SPEC-004 type=spec state=accepted rev_no=4 rev_id=rev_hojpcaqdt47jn4l42ew37eo6iq -->
 
-> **Key:** `SPEC-004` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r3` (`rev_ze5jbqzxcmgsxfgsjruegvdwya`)
-> **Grounded On:** [SPEC-003](./SPEC-003.md)
+> **Key:** `SPEC-004` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_hojpcaqdt47jn4l42ew37eo6iq`)
+> **Grounded On:** [FSPEC-003](./FSPEC-003.md), [SPEC-002](./SPEC-002.md), [SPEC-003](./SPEC-003.md)
 > **Supports:** [CONF-004](./CONF-004.md)
 
 ## 1. Abstract, Scope & Non-Goals

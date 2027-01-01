@@ -1,7 +1,7 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `127`
-- **Published Nodes:** `13` (`19` support edges)
+- **Board Sequence (`board_seq`):** `130`
+- **Published Nodes:** `13` (`21` support edges)
 
 ## Table of Contents
 
@@ -292,7 +292,7 @@ All supervision functions are total, deterministic, zero-allocation, and bounded
 
 - **Key:** `FSPEC-003` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r1` (`rev_couhajf6rvgthszsefdjkt5q3y`)
 - **Grounded On:** `FSPEC-001`, `FSPEC-002`
-- **Supports:** `PROOF-001`, `SPEC-001`, `SPEC-003`
+- **Supports:** `PROOF-001`, `SPEC-001`, `SPEC-003`, `SPEC-004`
 
 ## 1. Abstract, Scope & Non-Goals
 
@@ -660,7 +660,7 @@ execution_class = "guest"
 
 - **Key:** `SPEC-002` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r2` (`rev_gcuapltpsqjygmujxklcp3idbe`)
 - **Grounded On:** `FSPEC-001`, `SPEC-001`
-- **Supports:** `CONF-002`, `SPEC-003`
+- **Supports:** `CONF-002`, `SPEC-003`, `SPEC-004`
 
 ## 1. Abstract, Scope & Non-Goals
 
@@ -856,8 +856,8 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ### SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets
 
-- **Key:** `SPEC-004` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `6` · **Revision:** `r3` (`rev_ze5jbqzxcmgsxfgsjruegvdwya`)
-- **Grounded On:** `SPEC-003`
+- **Key:** `SPEC-004` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `6` · **Revision:** `r4` (`rev_hojpcaqdt47jn4l42ew37eo6iq`)
+- **Grounded On:** `FSPEC-003`, `SPEC-002`, `SPEC-003`
 - **Supports:** `CONF-004`
 
 ## 1. Abstract, Scope & Non-Goals
@@ -1063,7 +1063,7 @@ Covers 100% of `CP-VIEW-001`–`CP-VIEW-004`.
 
 ### CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite
 
-- **Key:** `CONF-004` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `7` · **Revision:** `r3` (`rev_heqz2pnayaonkw6m4ivdmcbejy`)
+- **Key:** `CONF-004` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `7` · **Revision:** `r3` (`rev_heqz2pnayaonkw6m4ivdmcbejy`)
 - **Grounded On:** `SPEC-004`
 
 ## 1. Abstract, Scope & Non-Goals
