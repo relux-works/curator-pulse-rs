@@ -1,5 +1,5 @@
 {
-  "board_seq": 145,
+  "board_seq": 147,
   "edges": [
     {
       "kind": "supports",
@@ -209,10 +209,10 @@
       "entity_id": "ent_trr5s6hwd5sj6ppsio6hqpiqe4",
       "file": "specs/SPEC-004.md",
       "key": "SPEC-004",
-      "rev_id": "rev_hojpcaqdt47jn4l42ew37eo6iq",
-      "rev_no": 4,
+      "rev_id": "rev_egzlldluii4fg7xpatzjosxyci",
+      "rev_no": 5,
       "state": "accepted",
-      "support_state": "unsupported",
+      "support_state": "supported",
       "title": "SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets",
       "type": "spec"
     },
