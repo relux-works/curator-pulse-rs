@@ -1,6 +1,6 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `177`
+- **Board Sequence (`board_seq`):** `178`
 - **Published Nodes:** `13` (`21` support edges)
 
 ## Table of Contents
