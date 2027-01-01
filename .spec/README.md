@@ -3,7 +3,7 @@
 > Generated specification snapshot from published knowledge nodes (accepted, superseded, deprecated, retired). Do not hand-edit; regenerate from the source knowledge board.
 
 - **Project:** `Curator Pulse RS`
-- **Board Sequence (`board_seq`):** `159`
+- **Board Sequence (`board_seq`):** `161`
 - **Published Nodes:** `13` (`21` epistemic edges)
 - **Artifacts:** [SPEC-COMPILED.md](./SPEC-COMPILED.md) · [spec-graph.json](./spec-graph.json) · `./specs/<KEY>.md`
 
@@ -15,7 +15,7 @@
 | [FSPEC-001](./specs/FSPEC-001.md) | `fspec` | `accepted` | `supported` | r1 (`rev_bnl3dn3jq54crqcdggzvlif5jm`) | FSPEC-001: Pure Core Visibility, Default-Deny, Soundness, Completeness & Hidden-Graph Noninterference |
 | [FSPEC-002](./specs/FSPEC-002.md) | `fspec` | `accepted` | `supported` | r3 (`rev_pp7t7phyhqnqei3axza2s2as7i`) | FSPEC-002: Pure Core Supervision Acyclicity, Escalation Termination & Hierarchical Landlord Accountability |
 | [FSPEC-003](./specs/FSPEC-003.md) | `fspec` | `accepted` | `supported` | r2 (`rev_rz5s25au7ulmqhryfypvkj5qji`) | FSPEC-003: Pure Core Directed Routing, Guest Isolation, Local Refinement & Safe Landlord Guide Rendering |
-| [PROOF-001](./specs/PROOF-001.md) | `proof` | `accepted` | `unsupported` | r1 (`rev_xymk77hjedkzu4pcamoitdnzm4`) | PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003) |
+| [PROOF-001](./specs/PROOF-001.md) | `proof` | `accepted` | `supported` | r2 (`rev_u3d7hgslh4pah5uzntb54ug5p4`) | PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003, 18 Theorems) |
 | [SPEC-001](./specs/SPEC-001.md) | `spec` | `accepted` | `unsupported` | r5 (`rev_aifzdm4h24ku5e57ohhyx4uvhq`) | SPEC-001: Topology Input, Owner-Held TOML Policy, Configurable Channels, Immutable Publication & Revocation |
 | [SPEC-002](./specs/SPEC-002.md) | `spec` | `accepted` | `unsupported` | r3 (`rev_r56dg232yp3sezfew4kyzxvok4`) | SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation |
 | [SPEC-003](./specs/SPEC-003.md) | `spec` | `accepted` | `unsupported` | r5 (`rev_brsuaoe2goiopegdf45soudwue`) | SPEC-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 Integration, Guide & CLI |

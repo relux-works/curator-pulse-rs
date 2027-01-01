@@ -1,5 +1,5 @@
 {
-  "board_seq": 159,
+  "board_seq": 161,
   "edges": [
     {
       "kind": "supports",
@@ -161,11 +161,11 @@
       "entity_id": "ent_5nn2jjz5jxxvkhnqkduiqbf7oi",
       "file": "specs/PROOF-001.md",
       "key": "PROOF-001",
-      "rev_id": "rev_xymk77hjedkzu4pcamoitdnzm4",
-      "rev_no": 1,
+      "rev_id": "rev_u3d7hgslh4pah5uzntb54ug5p4",
+      "rev_no": 2,
       "state": "accepted",
-      "support_state": "unsupported",
-      "title": "PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003)",
+      "support_state": "supported",
+      "title": "PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003, 18 Theorems)",
       "type": "proof"
     },
     {

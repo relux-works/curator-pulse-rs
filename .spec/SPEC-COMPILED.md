@@ -1,6 +1,6 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `159`
+- **Board Sequence (`board_seq`):** `161`
 - **Published Nodes:** `13` (`21` support edges)
 
 ## Table of Contents
@@ -12,7 +12,7 @@
   - [`FSPEC-002` — FSPEC-002: Pure Core Supervision Acyclicity, Escalation Termination & Hierarchical Landlord Accountability](./specs/FSPEC-002.md) (`accepted`)
   - [`FSPEC-003` — FSPEC-003: Pure Core Directed Routing, Guest Isolation, Local Refinement & Safe Landlord Guide Rendering](./specs/FSPEC-003.md) (`accepted`)
 - **4. Formal Proofs & Theorem Suites (PROOFs)**
-  - [`PROOF-001` — PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003)](./specs/PROOF-001.md) (`accepted`)
+  - [`PROOF-001` — PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003, 18 Theorems)](./specs/PROOF-001.md) (`accepted`)
 - **5. Normative Specifications (RFC 2119 / RFC 8174)**
   - [`SPEC-001` — SPEC-001: Topology Input, Owner-Held TOML Policy, Configurable Channels, Immutable Publication & Revocation](./specs/SPEC-001.md) (`accepted`)
   - [`SPEC-002` — SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation](./specs/SPEC-002.md) (`accepted`)
@@ -427,9 +427,9 @@ All internal helpers (`bit_of`, `has_bit`, `valid_seat_mask`, `walk_to_root`, `p
 
 ## 4. Formal Proofs & Theorem Suites (PROOFs)
 
-### PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003)
+### PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003, 18 Theorems)
 
-- **Key:** `PROOF-001` · **Type:** `proof` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `3` · **Revision:** `r1` (`rev_xymk77hjedkzu4pcamoitdnzm4`)
+- **Key:** `PROOF-001` · **Type:** `proof` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r2` (`rev_u3d7hgslh4pah5uzntb54ug5p4`)
 - **Grounded On:** `FSPEC-001`, `FSPEC-002`, `FSPEC-003`
 
 ## 1. Scope & Non-Goals
@@ -439,10 +439,10 @@ This proof specification (`PROOF-001`) establishes machine-checked Lean 4 verifi
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
 
 ### Scope
-- Extraction of 100% of `crates/pulse-core` pure decision functions (60 transparent Aeneas definitions, 0 warnings, 0 errors, 0 Aeneas drift).
-- Full functional equivalence proofs (`Refinement.lean`) equating every extracted Aeneas function (`pulse_core::visibility::*`, `pulse_core::supervision::*`, `pulse_core::routing::*`, `pulse_core::render::*`) with its pure Lean specification in `SpecModel.lean`.
-- Exported Lean 4 theorems (`Proofs.lean`) covering all 14 normative `FSPEC-001..003` rules (`CP-VIS-001..004`, `CP-SUP-001..004`, `CP-RTE-001..006`) whose elaborated types directly reference the extracted Aeneas functions (`binding_kind = "direct_call"`).
-- Kernel axiom gate (`CheckAxioms.lean`) verifying that all 14 exported theorems depend strictly on Lean standard axioms (`propext`, `Classical.choice`, `Quot.sound`) with zero `sorry`, zero `axiom`, zero `admit`, and zero `native_decide`.
+- Extraction of 100% of `crates/pulse-core` pure decision functions (15 public core entrypoints, 0 warnings, 0 errors, 0 Aeneas drift).
+- Full functional equivalence proofs (`Refinement.lean`) equating every extracted Aeneas function (`pulse_core::visibility::*`, `pulse_core::supervision::*`, `pulse_core::landlord::*`, `pulse_core::routing::*`, `pulse_core::render::*`) with its pure Lean specification in `SpecModel.lean`.
+- Exported Lean 4 theorems (`Proofs.lean`) covering all 18 normative `FSPEC-001..003` rules (`CP-VIS-001..004`, `CP-SUP-001..006`, `CP-RTE-001..008`) whose elaborated types directly reference the extracted Aeneas functions (`binding_kind = "direct_call"`).
+- Kernel axiom gate (`CheckAxioms.lean`) verifying that all 18 exported theorems depend strictly on Lean standard axioms (`propext`, `Classical.choice`, `Quot.sound`) with zero `sorry`, zero `axiom`, zero `admit`, and zero `native_decide`.
 - Strict reverse-call shell-seam audit (`--strict-fspec --strict-shell-seam`) verifying that `crates/pulse-cli` calls proven `pulse_core` decision entrypoints with zero unaudited dependent crates, zero uncalled direct proofs, and zero unproven core callers.
 
 ### Non-Goals
@@ -453,15 +453,15 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 - **Aeneas Drift (`0` required):** Fresh Charon + Aeneas extraction of `crates/pulse-core` MUST match tracked `lean/PulseCore/PulseCore.lean` byte-for-byte.
 - **Direct-Call Binding:** Every exported theorem in `lean/PulseCore/Proofs.lean` MUST name the extracted Aeneas symbol listed in `lean/proof-manifest.json` (`binding_kind = "direct_call"`).
-- **Zero-Warning Lean Build:** `lake build --wfail` over `PulseCore` MUST succeed with zero errors and zero warnings across all five modules (`PulseCore.PulseCore`, `PulseCore.SpecModel`, `PulseCore.Refinement`, `PulseCore.Proofs`, `PulseCore.CheckAxioms`).
-- **Standard Axioms Only:** Every transitive dependency reported by `Lean.collectAxioms` across all 14 theorems MUST lie within `[propext, Classical.choice, Quot.sound]`.
+- **Zero-Warning Lean Build:** `lake build --wfail` over `PulseCore` MUST succeed with zero errors and zero warnings across all six modules (`PulseCore.PulseCore`, `PulseCore.SpecModel`, `PulseCore.Refinement`, `PulseCore.LandlordProofs`, `PulseCore.Proofs`, `PulseCore.CheckAxioms`).
+- **Standard Axioms Only:** Every transitive dependency reported by `Lean.collectAxioms` across all 18 theorems MUST lie within `[propext, Classical.choice, Quot.sound]`.
 
 ## 3. State Machine & Verification Pipeline
 
-1. **Extract:** Charon compiles `crates/pulse-core` to LLBC; Aeneas translates LLBC into `lean/PulseCore/PulseCore.lean` (60/60 transparent functions).
+1. **Extract:** Charon compiles `crates/pulse-core` to LLBC; Aeneas translates LLBC into `lean/PulseCore/PulseCore.lean` (15 public core entrypoints, 0 Aeneas drift).
 2. **Refine:** `lean/PulseCore/Refinement.lean` proves total termination and input/output equality (`loop_eq_of_measure`) between each extracted Aeneas function and `lean/PulseCore/SpecModel.lean`.
-3. **Prove:** `lean/PulseCore/Proofs.lean` proves all 14 `FSPEC-001..003` security and liveness properties over `SpecModel.lean` and transports them across `Refinement.lean` onto the extracted Aeneas symbols.
-4. **Gate Axioms:** `lean/PulseCore/CheckAxioms.lean` runs `#eval` with `Lean.collectAxioms` over all 14 exported theorems and fails closed on any non-standard axiom.
+3. **Prove:** `lean/PulseCore/Proofs.lean` proves all 18 `FSPEC-001..003` security and liveness properties over `SpecModel.lean` and transports them across `Refinement.lean` onto the extracted Aeneas symbols.
+4. **Gate Axioms:** `lean/PulseCore/CheckAxioms.lean` runs `#eval` with `Lean.collectAxioms` over all 18 exported theorems and fails closed on any non-standard axiom.
 5. **Audit Shell Seam & Emit Attestation:** `TOOL-001` (`rust-test proof-tree --strict-fspec --strict-shell-seam`) verifies zero Aeneas drift, zero Lean warnings, live Axiloom `spec_rev_id` freshness, 100% FSPEC coverage (`0` gaps, `0` FSPEC `conformance_only`), reverse-call shell-seam completeness, and full `CONF-001..004` execution.
 
 ## 4. Closed Contract & Refusal Codes
@@ -497,6 +497,10 @@ Verification MUST fail closed on any of the following conditions:
 | `CP-RTE-004` | `FSPEC-003` | `pulse_core::render::validate_label` | `render.validate_label` | `projected_label_safe` |
 | `CP-RTE-005` | `FSPEC-003` | `pulse_core::render::render_guide_block` | `render.render_guide_block` | `projection_bounded` |
 | `CP-RTE-006` | `FSPEC-003` | `pulse_core::routing::check_local_route` | `routing.check_local_route` | `local_route_refines_full_route` |
+| `CP-SUP-005` | `FSPEC-002` | `pulse_core::landlord::validate_landlords` | `landlord.validate_landlords` | `landlord_total_accountability` |
+| `CP-SUP-006` | `FSPEC-002` | `pulse_core::landlord::resolve_effective_landlord` | `landlord.resolve_effective_landlord` | `landlord_inheritance_and_noninterference` |
+| `CP-RTE-007` | `FSPEC-003` | `pulse_core::render::validate_contact_ascii` | `render.validate_contact_ascii` | `contact_ascii_safe` |
+| `CP-RTE-008` | `FSPEC-003` | `pulse_core::render::render_guide_block_with_landlord` | `render.render_guide_block_with_landlord` | `projection_with_landlord_bounded` |
 
 ---
 
