@@ -1,5 +1,5 @@
 {
-  "board_seq": 125,
+  "board_seq": 127,
   "edges": [
     {
       "kind": "supports",
@@ -247,10 +247,10 @@
       "entity_id": "ent_zyind7mia4thu7s2v6zrav435q",
       "file": "specs/CONF-004.md",
       "key": "CONF-004",
-      "rev_id": "rev_uoagwwdlskakyshz37invmf74e",
-      "rev_no": 2,
+      "rev_id": "rev_heqz2pnayaonkw6m4ivdmcbejy",
+      "rev_no": 3,
       "state": "accepted",
-      "support_state": "unsupported",
+      "support_state": "supported",
       "title": "CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite",
       "type": "conformance"
     }
