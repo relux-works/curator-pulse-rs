@@ -1,6 +1,6 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `132`
+- **Board Sequence (`board_seq`):** `135`
 - **Published Nodes:** `13` (`21` support edges)
 
 ## Table of Contents
@@ -490,7 +490,7 @@ Verification MUST fail closed on any of the following conditions:
 
 ### SPEC-001: Topology Input, Owner-Held TOML Policy, Configurable Channels, Immutable Publication & Revocation
 
-- **Key:** `SPEC-001` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r4` (`rev_kpqmiliffoevfqhhx6oigblaci`)
+- **Key:** `SPEC-001` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r5` (`rev_aifzdm4h24ku5e57ohhyx4uvhq`)
 - **Grounded On:** `FSPEC-001`, `FSPEC-002`, `FSPEC-003`
 - **Supports:** `CONF-001`, `SPEC-002`
 
@@ -518,10 +518,10 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | Rule ID | State | Normative Requirement |
 | --- | --- | --- |
 | `CP-POL-001` | `decided` | `topology-export/v1` MUST enforce `deny_unknown_fields`, require `schema == "topology-export/v1"`, `1 <= seats.len() <= 64`, unique seat IDs passing `pulse_core::render::validate_label`, closed `class` in `{"operator", "lead", "worker", "guest", "gateway"}`, optional `supervisor` referencing a declared seat ID, and MUST be read through descriptor-anchored `O_NOFOLLOW` custody with bounded read `<= 262144 + 1` bytes (`topology_invalid` / `input_too_large` / `input_custody`). |
-| `CP-POL-002` | `decided` | `pulse-policy/v1` TOML MUST enforce `deny_unknown_fields`, require `schema == "pulse-policy/v1"`, `policy_generation >= 1`, descriptor-anchored `O_NOFOLLOW` `0o600` regular-file custody bounded at `<= 262144` bytes, validate every contour/domain/tool/gateway-alias/seat identifier via `pulse_core::render::validate_label`, deduplicate & lexicographically sort per-seat `domains` (`<= 8`) and `tools` (`<= 8`), enforce class/execution_class consistency (`guest <-> guest`, `operator <-> owner`), and reject undeclared seat references (`unknown_seat_ref`). Optional `[channels]` maps declared seat IDs to ordered priority lists (`1..=4` endpoints, rejecting explicit empty `[]`, `> 4`, or duplicate `(kind, target)` with `policy_invalid`; omitted seat defaults cleanly to `[curator_host(seat_id)]`). Each `ChannelEndpoint` enforces closed `kind in {"curator_host", "matrix"}` and strict ASCII target `<= 128 B`: `curator_host` MUST pass `validate_label` AND equal the owning `seat_id` (`policy_invalid`); `matrix` MUST match MXID `@[a-z0-9][a-z0-9._=-]{0,63}:<fqdn>[:port]` or Room ID `![A-Za-z0-9][A-Za-z0-9._-]{0,63}:<fqdn>[:port]` with no `..`, control chars, whitespace, URL delimiters, or numeric IPv4 TLD (final DNS label starts with `[a-z]`, port `1..=65535` without leading zero). Optional `[[gateways]].channels` (`0..=4`, default `[]`) MUST contain strictly `matrix` endpoints whose ASCII-lowercased full target contains NO internal non-guest seat ID substring (covering both localpart and DNS name) and is disjoint from every internal non-guest seat Matrix endpoint (`policy_invalid`, atomic global refusal). |
+| `CP-POL-002` | `decided` | `pulse-policy/v1` TOML MUST enforce `deny_unknown_fields`, require `schema == "pulse-policy/v1"`, `policy_generation >= 1`, descriptor-anchored `O_NOFOLLOW` `0o600` regular-file custody bounded at `<= 262144` bytes, validate every contour/domain/tool/gateway-alias/seat identifier via `pulse_core::render::validate_label`, deduplicate & lexicographically sort per-seat `domains` (`<= 8`) and `tools` (`<= 8`), enforce class/execution_class consistency (`guest <-> guest`, `operator <-> owner`), and reject undeclared seat references (`unknown_seat_ref`), with the sole ledger-reference exception that `[[reinstatements]]` entries MAY name valid seat labels currently absent from `topology` so persistent revocations in `revocations.json` can be cleared against the live `revocation_epoch` under `.store.lock` (compile refuses any reinstatement seat absent from live `revocations.json` with `policy_invalid`; offline `simulate-route` validates label/duplicate/revoked-conflict hygiene without store state). Optional `[channels]` maps declared seat IDs to ordered priority lists (`1..=4` endpoints, rejecting explicit empty `[]`, `> 4`, or duplicate `(kind, target)` with `policy_invalid`; omitted seat defaults cleanly to `[curator_host(seat_id)]`). Each `ChannelEndpoint` enforces closed `kind in {"curator_host", "matrix"}` and strict ASCII target `<= 128 B`: `curator_host` MUST pass `validate_label` AND equal the owning `seat_id` (`policy_invalid`); `matrix` MUST match MXID `@[a-z0-9][a-z0-9._=-]{0,63}:<fqdn>[:port]` or Room ID `![A-Za-z0-9][A-Za-z0-9._-]{0,63}:<fqdn>[:port]` with no `..`, control chars, whitespace, URL delimiters, or numeric IPv4 TLD (final DNS label starts with `[a-z]`, port `1..=65535` without leading zero). Optional `[[gateways]].channels` (`0..=4`, default `[]`) MUST contain strictly `matrix` endpoints whose ASCII-lowercased full target contains NO internal non-guest seat ID substring (covering both localpart and DNS name) and is disjoint from every internal non-guest seat Matrix endpoint (`policy_invalid`, atomic global refusal). |
 | `CP-POL-003` | `decided` | Policy compilation MUST be strictly default-deny: contours, domains, tools, and channels MUST NEVER synthesize implicit grants. Every directed grant MUST appear explicitly in `[[grants]]` (rejecting duplicate `(from, to)` pairs; `[[grants]]` MUST include the exact observe+message grant for each active non-root non-guest supervisor and each active guest designated gateway, and zero additional grants for guests). Cooperative seats (both explicit `same_uid_lead` and unbound non-operator non-guest fallback seats classified as `same_uid_cooperative`) MUST withhold restricted cross-contour, OS-isolated, guest, and gateway targets from compiled grants and projections. Compiled `PolicyGraph` MUST pass `pulse_core::supervision::validate_supervision`, `pulse_core::supervision::validate_policy`, and `pulse_core::supervision::escalation_chain` for all active seats before any publication occurs. |
 | `CP-POL-004` | `decided` | `curator-pulse compile` MUST stage an entire immutable generation directory `<store>/generations/gen-<NNNNNNNN>.tmp.<pid>/` (`seats/<seat>.json` as `directory-view/v2`, owner-only bitmask `meta.json` `<= 262144 B`, and `revocations.json`), `fsync` every file and directory, rename into `<store>/generations/gen-<NNNNNNNN>/`, verify monotonic `policy_generation > prior_active_generation` (refusing rollback with `generation_rollback`), commit `<store>/current.json` atomically under exclusive `.store.lock`, and atomically replace `<store>/revocations.json` and per-principal `<store>/principals/<seat>/view.json`. Mode A store readers acquire shared `.store.lock` (`LOCK_SH`) for torn-free snapshots. Any pre-commit validation or I/O error MUST leave the prior committed generation and `current.json` completely untouched and discard uncommitted `.tmp` staging. Serialized noninterference MUST hold over admitted same-version projections with identical public facts and ordered visible channel lists: hidden seat insertion/deletion/channel mutation/revocation, observe-only peer channel mutation, `policy_generation` bumps, and guest gateway rebinding on either lexical side of the guest under identical public alias and public gateway channels MUST yield byte-identical `seats/<seat>.json` and `principals/<seat>/view.json`. |
-| `CP-POL-005` | `decided` | `curator-pulse revoke --store <DIR> --seat <SEAT>` MUST immediately and atomically append `<SEAT>` to `<store>/revocations.json` (advancing `revocation_epoch`), replace `<store>/principals/<seat>/view.json` with a fail-closed `directory-revoked/v1` tombstone (`{"schema":"directory-revoked/v1","seat":"<SEAT>"}`), and scrub the revoked seat (and its supervisor/peer/gateway channels) from every active managed peer export while preserving legacy `v1` format on pre-migration stores and reapplying cooperative withholding. Compiling a replacement policy MUST preserve all currently active live revocations unless an explicit epoch-bound `[[reinstatements]]` entry (`{ seat, expected_revocation_epoch }`) matches the live `revocation_epoch` under `.store.lock` (refusing omitted live revocations or stale/reused reinstatement epochs with `policy_invalid`). Missing `revocations.json` or missing `current.json` with existing finalized history MUST fail closed (`input_custody`) without deleting history. |
+| `CP-POL-005` | `decided` | `curator-pulse revoke --store <DIR> --seat <SEAT>` MUST immediately and atomically append `<SEAT>` to `<store>/revocations.json` (advancing `revocation_epoch`), replace `<store>/principals/<seat>/view.json` with a fail-closed `directory-revoked/v1` tombstone (`{"schema":"directory-revoked/v1","seat":"<SEAT>"}`), and scrub the revoked seat (and its supervisor/peer/gateway channels) from every active managed peer export while preserving legacy `v1` format on pre-migration stores and reapplying cooperative withholding. Compiling a replacement policy MUST preserve all outstanding live revocations in `revocations.json` independently of topology membership unless an explicit epoch-bound `[[reinstatements]]` entry (`{ seat, expected_revocation_epoch }`) matches the live `revocation_epoch` under `.store.lock` (refusing omitted live revocations, unrevoked reinstatement targets, or stale/reused reinstatement epochs with `policy_invalid`), MUST enforce the serialized revocation-ledger size bound with reserved headroom (`8192` bytes below `262144` bytes) so emergency `revoke` operations cannot exceed the reader cap (`input_too_large`), and MUST durably mark affected/removed managed exports fail-closed before commit and remove stale views durably before clearing markers. Missing `revocations.json` or missing `current.json` with existing finalized history MUST fail closed (`input_custody`) without deleting history. |
 
 ## 3. State Machine, Verdict Semantics & Data Model
 
@@ -658,7 +658,7 @@ execution_class = "guest"
 
 ### SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation
 
-- **Key:** `SPEC-002` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r2` (`rev_gcuapltpsqjygmujxklcp3idbe`)
+- **Key:** `SPEC-002` · **Type:** `spec` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `4` · **Revision:** `r2` (`rev_gcuapltpsqjygmujxklcp3idbe`)
 - **Grounded On:** `FSPEC-001`, `SPEC-001`
 - **Supports:** `CONF-002`, `SPEC-003`, `SPEC-004`
 
@@ -723,7 +723,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ### SPEC-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 Integration, Guide & CLI
 
-- **Key:** `SPEC-003` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r4` (`rev_u5xdkzpea7cka75ow7vvk7was4`)
+- **Key:** `SPEC-003` · **Type:** `spec` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `5` · **Revision:** `r4` (`rev_u5xdkzpea7cka75ow7vvk7was4`)
 - **Grounded On:** `FSPEC-003`, `SPEC-002`
 - **Supports:** `CONF-003`, `SPEC-004`
 
@@ -856,7 +856,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ### SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets
 
-- **Key:** `SPEC-004` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `6` · **Revision:** `r4` (`rev_hojpcaqdt47jn4l42ew37eo6iq`)
+- **Key:** `SPEC-004` · **Type:** `spec` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `6` · **Revision:** `r4` (`rev_hojpcaqdt47jn4l42ew37eo6iq`)
 - **Grounded On:** `FSPEC-003`, `SPEC-002`, `SPEC-003`
 - **Supports:** `CONF-004`
 
@@ -938,7 +938,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ### CONF-001: 64x64 Authorization & Channel Matrix, Noninterference, Policy & Revocation Conformance Suite
 
-- **Key:** `CONF-001` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r2` (`rev_424g6ty5uetto4dsh6l2fpuqfa`)
+- **Key:** `CONF-001` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `4` · **Revision:** `r2` (`rev_424g6ty5uetto4dsh6l2fpuqfa`)
 - **Grounded On:** `SPEC-001`
 
 ## 1. Abstract, Scope & Non-Goals
@@ -981,7 +981,7 @@ Covers 100% of `CP-POL-001`–`CP-POL-005` with positive, negative, boundary, an
 
 ### CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite
 
-- **Key:** `CONF-002` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r2` (`rev_6hbru2rofvbsrnahcrcpnwvwsu`)
+- **Key:** `CONF-002` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `5` · **Revision:** `r2` (`rev_6hbru2rofvbsrnahcrcpnwvwsu`)
 - **Grounded On:** `SPEC-002`
 
 ## 1. Abstract, Scope & Non-Goals
@@ -1022,7 +1022,7 @@ Covers 100% of `CP-AUTH-001`–`CP-AUTH-004`.
 
 ### CONF-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 & CLI Conformance Suite
 
-- **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `6` · **Revision:** `r3` (`rev_oh6k2ttq6wzwv5citcrkfa524y`)
+- **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `6` · **Revision:** `r3` (`rev_oh6k2ttq6wzwv5citcrkfa524y`)
 - **Grounded On:** `SPEC-003`
 
 ## 1. Abstract, Scope & Non-Goals
@@ -1063,7 +1063,7 @@ Covers 100% of `CP-VIEW-001`–`CP-VIEW-004`.
 
 ### CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite
 
-- **Key:** `CONF-004` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `7` · **Revision:** `r4` (`rev_mocokxtur2u6wcb3scnb7pxzrq`)
+- **Key:** `CONF-004` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `7` · **Revision:** `r4` (`rev_mocokxtur2u6wcb3scnb7pxzrq`)
 - **Grounded On:** `SPEC-004`
 
 ## 1. Abstract, Scope & Non-Goals
