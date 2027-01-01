@@ -1,5 +1,5 @@
 {
-  "board_seq": 157,
+  "board_seq": 159,
   "edges": [
     {
       "kind": "supports",
@@ -149,11 +149,11 @@
       "entity_id": "ent_xac4qn6liirstnidkr45koyqzu",
       "file": "specs/FSPEC-003.md",
       "key": "FSPEC-003",
-      "rev_id": "rev_couhajf6rvgthszsefdjkt5q3y",
-      "rev_no": 1,
+      "rev_id": "rev_rz5s25au7ulmqhryfypvkj5qji",
+      "rev_no": 2,
       "state": "accepted",
-      "support_state": "unsupported",
-      "title": "FSPEC-003: Pure Core Directed Routing, Guest Gateway Isolation, Local Refinement & Safe Bounded Rendering",
+      "support_state": "supported",
+      "title": "FSPEC-003: Pure Core Directed Routing, Guest Isolation, Local Refinement & Safe Landlord Guide Rendering",
       "type": "fspec"
     },
     {

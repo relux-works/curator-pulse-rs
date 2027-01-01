@@ -1,6 +1,6 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `157`
+- **Board Sequence (`board_seq`):** `159`
 - **Published Nodes:** `13` (`21` support edges)
 
 ## Table of Contents
@@ -10,7 +10,7 @@
 - **3. Formal Core Specifications (FSPECs)**
   - [`FSPEC-001` — FSPEC-001: Pure Core Visibility, Default-Deny, Soundness, Completeness & Hidden-Graph Noninterference](./specs/FSPEC-001.md) (`accepted`)
   - [`FSPEC-002` — FSPEC-002: Pure Core Supervision Acyclicity, Escalation Termination & Hierarchical Landlord Accountability](./specs/FSPEC-002.md) (`accepted`)
-  - [`FSPEC-003` — FSPEC-003: Pure Core Directed Routing, Guest Gateway Isolation, Local Refinement & Safe Bounded Rendering](./specs/FSPEC-003.md) (`accepted`)
+  - [`FSPEC-003` — FSPEC-003: Pure Core Directed Routing, Guest Isolation, Local Refinement & Safe Landlord Guide Rendering](./specs/FSPEC-003.md) (`accepted`)
 - **4. Formal Proofs & Theorem Suites (PROOFs)**
   - [`PROOF-001` — PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003)](./specs/PROOF-001.md) (`accepted`)
 - **5. Normative Specifications (RFC 2119 / RFC 8174)**
@@ -293,9 +293,9 @@ All supervision functions are total, deterministic, zero-allocation, and bounded
 
 ---
 
-### FSPEC-003: Pure Core Directed Routing, Guest Gateway Isolation, Local Refinement & Safe Bounded Rendering
+### FSPEC-003: Pure Core Directed Routing, Guest Isolation, Local Refinement & Safe Landlord Guide Rendering
 
-- **Key:** `FSPEC-003` · **Type:** `fspec` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `2` · **Revision:** `r1` (`rev_couhajf6rvgthszsefdjkt5q3y`)
+- **Key:** `FSPEC-003` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r2` (`rev_rz5s25au7ulmqhryfypvkj5qji`)
 - **Grounded On:** `FSPEC-001`, `FSPEC-002`
 - **Supports:** `PROOF-001`, `SPEC-001`, `SPEC-003`, `SPEC-004`
 
@@ -327,6 +327,8 @@ Every rule below MUST be 100% machine-proven in `PROOF-001` with `0` `conformanc
 | `CP-RTE-004` | `pulse_core::render::validate_label` | `decided` | **Projected Label Safety (`projected_label_safe`):** `validate_label(label)` MUST return `Ok(())` iff `1 <= label.len <= 64`, `label.bytes[0]` is ASCII lowercase/digit `[a-z0-9]`, every `label.bytes[i]` (`i < label.len`) is in `[a-z0-9._-]`, and no adjacent pair `(label.bytes[i], label.bytes[i+1])` equals `(b'.', b'.')`. Whenever `validate_label(label) == Ok(())`, NO byte in `0..label.len` is `< 0x20` (NUL, LF, CR, ESC, TAB), `0x20` (space), `/` (`0x2f`), `\` (`0x5c`), `0x7f` (DEL), or `>= 0x80`. |
 | `CP-RTE-005` | `pulse_core::render::render_guide_block` | `decided` | **Bounded Safe Fixed-Template Guide Rendering (`projection_bounded`):** `render_guide_block(input)` MUST validate `input.caller`, `input.escalation_label` (when `has_escalation`), and every `input.peers[0..peer_count]` (when `!is_guest`) via `validate_label`, reject `peer_count > 6` or `is_guest && (peer_count != 0 || peers_truncated)` with `RenderBudgetExceeded`, and for EVERY valid input MUST succeed (`Ok(RenderedGuide)` — never overflowing because maximal non-guest template is `590 <= 1024` bytes) with `len <= 1024`, `peer_count <= 6`, byte-for-byte equality to the fixed canonical template over strictly the supplied authorized labels (omitting `Supervisor` and `Peers` for guests), and every emitted byte in `0..len` strictly printable ASCII `0x20..=0x7e` or template `\n` (`0x0a`). |
 | `CP-RTE-006` | `pulse_core::routing::check_local_route` | `decided` | **Local-View Routing Refinement (`local_route_refines_full_route`):** `check_local_route(caller_is_guest, target_is_self, target_matches_gateway, target_is_supervisor, target_observed, target_messageable)` MUST match `check_route(g, c, t)`'s exact `Ok(RouteMode)` or `Err(AccessDenied | RouteDenied)` verdict for EVERY active `(g, c, t)` when instantiated from `project_view(g, c)` (including guest alias lookup against `gateway.alias` and non-guest lookup against `supervisor` / `peers`). |
+| `CP-RTE-007` | `pulse_core::render::validate_contact_ascii` | `decided` | **Bounded Safe Contact ASCII Validation (`contact_ascii_safe`):** `validate_contact_ascii(contact)` MUST be total and return `Ok(())` **iff** `1 <= contact.len <= 128`, `contact.bytes[0] != 0x20`, `contact.bytes[contact.len - 1] != 0x20`, and every byte `b = contact.bytes[i]` (`i < contact.len`) satisfies frozen `IsSafeContactByte(b)` (`0x20 <= b <= 0x7e` and `b` not in `{'(', ')', '\'', '"', '`', ',', '\\'}`), rejecting all control/ANSI/ESC/CR/LF/TAB/NUL/DEL/non-ASCII/delimiter bytes with `ContactInvalid`. Length MUST be checked before copying, narrowing, or indexing. |
+| `CP-RTE-008` | `pulse_core::render::render_guide_block_with_landlord` | `decided` | **Exact Bounded Guide Rendering with Landlord Line (`projection_with_landlord_bounded`):** `render_guide_block_with_landlord(view, caller_label, escalation_label, peer_labels, landlord_id, primary_contact)` MUST validate all inputs via `validate_render_inputs`, `validate_label(landlord_id)`, and `validate_contact_ascii(primary_contact)` returning exact error codes on invalid inputs, and for EVERY valid input MUST succeed (`Ok(RenderedGuide)`) with exact byte-for-byte equality to the canonical fixed template inserting `Landlord    <landlord_id> (<primary_contact>)\n` immediately after `Me          <caller>\n`, `len <= 798 <= 1024` (guest `len <= 384`), `peer_count == view.guide_peer_count <= 6` (guest `0`), and every emitted byte syntactically safe (`0x20..=0x7e` or `0x0a`). Syntactic template safety is formally proven; semantic LLM prompt compliance remains outside formal proof. |
 
 ## 3. State Machine, Verdict Semantics & Data Model
 
@@ -383,7 +385,7 @@ pub struct RenderedGuide {
 
 ## 4. Closed Error Surface & Exact Public Core API Inventory
 
-Every public function in `crates/pulse-core` (11 total) maps directly to proven `FSPEC-001`–`FSPEC-003` theorems and is called directly in production by `crates/pulse-cli`:
+Every public function in `crates/pulse-core` (15 total) maps directly to proven `FSPEC-001`–`FSPEC-003` theorems and is called directly in production by `crates/pulse-cli`:
 1. `visibility::effective_observe_mask` (`CP-VIS-001`)
 2. `visibility::can_observe` (`CP-VIS-002`)
 3. `visibility::project_view` (`CP-VIS-003`, `CP-VIS-004`)
@@ -395,6 +397,10 @@ Every public function in `crates/pulse-core` (11 total) maps directly to proven 
 9. `routing::check_local_route` (`CP-RTE-006`)
 10. `render::validate_label` (`CP-RTE-004`)
 11. `render::render_guide_block` (`CP-RTE-005`)
+12. `landlord::validate_landlords` (`CP-SUP-005`)
+13. `landlord::resolve_effective_landlord` (`CP-SUP-006`)
+14. `render::validate_contact_ascii` (`CP-RTE-007`)
+15. `render::render_guide_block_with_landlord` (`CP-RTE-008`)
 
 All internal helpers (`bit_of`, `has_bit`, `valid_seat_mask`, `walk_to_root`, `push_byte`, `push_slice`, `push_label`) are `pub(crate)`.
 
@@ -413,6 +419,9 @@ All internal helpers (`bit_of`, `has_bit`, `valid_seat_mask`, `walk_to_root`, `p
 | `CP-RTE-004` | `PulseCore.Proofs.projected_label_safe` | `direct_call` (`pulse_core::render::validate_label`) |
 | `CP-RTE-005` | `PulseCore.Proofs.projection_bounded` | `direct_call` (`pulse_core::render::render_guide_block`) |
 | `CP-RTE-006` | `PulseCore.Proofs.local_route_refines_full_route` | `direct_call` (`pulse_core::routing::check_local_route`) |
+
+| `CP-RTE-007` | `PulseCore.Proofs.contact_ascii_safe` | `direct_call` (`pulse_core::render::validate_contact_ascii`) |
+| `CP-RTE-008` | `PulseCore.Proofs.projection_with_landlord_bounded` | `direct_call` (`pulse_core::render::render_guide_block_with_landlord`) |
 
 ---
 
