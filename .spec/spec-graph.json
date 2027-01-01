@@ -1,5 +1,5 @@
 {
-  "board_seq": 137,
+  "board_seq": 139,
   "edges": [
     {
       "kind": "supports",
@@ -185,10 +185,10 @@
       "entity_id": "ent_232wny3fycdbtpu244t66p4mcq",
       "file": "specs/SPEC-002.md",
       "key": "SPEC-002",
-      "rev_id": "rev_gcuapltpsqjygmujxklcp3idbe",
-      "rev_no": 2,
+      "rev_id": "rev_r56dg232yp3sezfew4kyzxvok4",
+      "rev_no": 3,
       "state": "accepted",
-      "support_state": "unsupported",
+      "support_state": "supported",
       "title": "SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation",
       "type": "spec"
     },
