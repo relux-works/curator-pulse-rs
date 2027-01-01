@@ -371,16 +371,16 @@
   "leaves": {
     "aeneas_lean_sha256": "0ca9d0e23ad9f40d02f29538dcef310a2bf6accbb8e40348d5bcfc00a709b942",
     "check_axioms_sha256": "3aa282e1020986c920561341c0708cb1a8e7179e857ec69a837ccc7e5929a41d",
-    "inputs_sha256": "bcdcb460a2bf7a4fe787a1cf67c8544d13f0af7b7b8a742487c8e61f61203a10",
-    "manifest_rules_sha256": "0d3ccc5baaa3078f3b1413773d8c116f61e3aa1bb2d2aad790258346a8dc094c",
+    "inputs_sha256": "3d6844d80352a1318bc945ac86e7ab83f327d16734923077c5ea840df3e466ba",
+    "manifest_rules_sha256": "028905d938cebe5af9d64620528d229622042d7ed4b67827841c4460b952631a",
     "proofs_lean_sha256": "bed4e3ec604c0c2b07988dfa0b272627b049505b0242ebd8c265ad7fb63c99a9",
     "rust_core_files_sha256": "ccad5aad9b3a98ed534e22c5e1efdaf852ce2e1d3d28e8c51513ae798c25349d",
-    "shell_crates_sha256": "49c11ce81117a00a0838aeb7f20f9b9dc5f788a80ab4b6eef587362d64a23714",
-    "spec_revs_sha256": "b185e38c1e6b38d64ac9fea6ef1e05afac260c23f4f2e419708e1a774f4e1455",
-    "test_crates_sha256": "49c11ce81117a00a0838aeb7f20f9b9dc5f788a80ab4b6eef587362d64a23714"
+    "shell_crates_sha256": "0ff7c461a63ffa15a2812a6bcf9faeba300254c9e49a7a1e9b71eb92a9d43dfc",
+    "spec_revs_sha256": "6070154fd6a15c0df2fcede75670d3f30f1622845fcb633f93c0be6f06818cd3",
+    "test_crates_sha256": "0ff7c461a63ffa15a2812a6bcf9faeba300254c9e49a7a1e9b71eb92a9d43dfc"
   },
   "project": "curator-pulse-rs",
-  "proof_tree_sha256": "9e4f053d3530ac26a6ddc1e0ae42073431957679c40dce085e1bb3ba24a15d9d",
+  "proof_tree_sha256": "6c446352e2121bf5f89e83915d04fe1d9c8570c69541574c862cc7607258d937",
   "schema_version": 3,
   "shell_seam_audit": {
     "audited_targets": [
@@ -404,7 +404,7 @@
         "col": 9,
         "core_symbol": "pulse_core::render::render_guide_block",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 103,
+        "line": 131,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -414,7 +414,7 @@
         "col": 5,
         "core_symbol": "pulse_core::supervision::validate_supervision",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 361,
+        "line": 462,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -424,7 +424,7 @@
         "col": 5,
         "core_symbol": "pulse_core::supervision::validate_policy",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 363,
+        "line": 464,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -434,7 +434,7 @@
         "col": 24,
         "core_symbol": "pulse_core::supervision::escalation_chain",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 381,
+        "line": 482,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -444,7 +444,7 @@
         "col": 28,
         "core_symbol": "pulse_core::visibility::effective_observe_mask",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 383,
+        "line": 484,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -454,7 +454,7 @@
         "col": 28,
         "core_symbol": "pulse_core::routing::effective_message_mask",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 385,
+        "line": 486,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -464,7 +464,7 @@
         "col": 24,
         "core_symbol": "pulse_core::visibility::project_view",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 387,
+        "line": 488,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -474,7 +474,7 @@
         "col": 38,
         "core_symbol": "pulse_core::visibility::can_observe",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 428,
+        "line": 538,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -484,7 +484,7 @@
         "col": 5,
         "core_symbol": "pulse_core::supervision::validate_policy",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 1558,
+        "line": 1990,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -494,7 +494,7 @@
         "col": 11,
         "core_symbol": "pulse_core::visibility::can_observe",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 1803,
+        "line": 2237,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -504,7 +504,7 @@
         "col": 26,
         "core_symbol": "pulse_core::routing::check_route",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 1842,
+        "line": 2276,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -514,7 +514,7 @@
         "col": 16,
         "core_symbol": "pulse_core::routing::check_local_route",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 1948,
+        "line": 2405,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -524,7 +524,7 @@
         "col": 11,
         "core_symbol": "pulse_core::routing::check_route",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 1996,
+        "line": 2457,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -534,7 +534,7 @@
         "col": 5,
         "core_symbol": "pulse_core::render::validate_label",
         "file": "crates/pulse-cli/src/schema.rs",
-        "line": 44,
+        "line": 48,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -548,8 +548,8 @@
     "unresolved_possible_calls": [],
     "waived_unresolved_calls": []
   },
-  "snapshot_sha256": "27c8fadea47752573bc93f6aa99dcb68d21684f72de423fe9d55bf6c2a87b358",
-  "source_rev": "6609577d2bb09eed46bf30bd9d474a6d86957683",
+  "snapshot_sha256": "d9142dd6d4e420f3f09909dcc5d7497e715b48fee8c48feac16a1eb70779502d",
+  "source_rev": "658ed7b00da4938f1e0e016dbfada0aee9955b44",
   "strict_fspec": true,
   "strict_shell_seam": true,
   "theorem_bindings": [
@@ -657,7 +657,7 @@
       ]
     },
     "SPEC-001": {
-      "head_revision_id": "rev_flpn7dc2nwdei235losiu4jbsy",
+      "head_revision_id": "rev_kpqmiliffoevfqhhx6oigblaci",
       "rule_ids": [
         "CP-POL-001",
         "CP-POL-002",
@@ -667,7 +667,7 @@
       ]
     },
     "SPEC-002": {
-      "head_revision_id": "rev_pboss6p6doelgkx2yqziicaq64",
+      "head_revision_id": "rev_gcuapltpsqjygmujxklcp3idbe",
       "rule_ids": [
         "CP-AUTH-001",
         "CP-AUTH-002",
@@ -676,7 +676,7 @@
       ]
     },
     "SPEC-003": {
-      "head_revision_id": "rev_4imfak3cozxr63hpy7k66xmgeq",
+      "head_revision_id": "rev_u5xdkzpea7cka75ow7vvk7was4",
       "rule_ids": [
         "CP-VIEW-001",
         "CP-VIEW-002",
@@ -685,7 +685,7 @@
       ]
     },
     "SPEC-004": {
-      "head_revision_id": "rev_lnva4nnw3mdtjuju3uxuberbky",
+      "head_revision_id": "rev_hojpcaqdt47jn4l42ew37eo6iq",
       "rule_ids": [
         "CP-DELIV-001",
         "CP-DELIV-002",
