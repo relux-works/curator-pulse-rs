@@ -1,5 +1,5 @@
 {
-  "board_seq": 150,
+  "board_seq": 155,
   "edges": [
     {
       "kind": "supports",
@@ -137,11 +137,11 @@
       "entity_id": "ent_u6nilyxf7a7xxzsu6v2lpocngq",
       "file": "specs/FSPEC-002.md",
       "key": "FSPEC-002",
-      "rev_id": "rev_ykisugfvff72wcjf52lber75ny",
-      "rev_no": 1,
+      "rev_id": "rev_g7yvybesq2ps2es4qzjgyyypry",
+      "rev_no": 2,
       "state": "accepted",
       "support_state": "supported",
-      "title": "FSPEC-002: Pure Core Supervision Acyclicity, Non-Self Supervision & Escalation Termination",
+      "title": "FSPEC-002: Pure Core Supervision Acyclicity, Escalation Termination & Hierarchical Landlord Accountability",
       "type": "fspec"
     },
     {
@@ -152,7 +152,7 @@
       "rev_id": "rev_couhajf6rvgthszsefdjkt5q3y",
       "rev_no": 1,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "FSPEC-003: Pure Core Directed Routing, Guest Gateway Isolation, Local Refinement & Safe Bounded Rendering",
       "type": "fspec"
     },
@@ -164,7 +164,7 @@
       "rev_id": "rev_xymk77hjedkzu4pcamoitdnzm4",
       "rev_no": 1,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003)",
       "type": "proof"
     },
@@ -176,7 +176,7 @@
       "rev_id": "rev_aifzdm4h24ku5e57ohhyx4uvhq",
       "rev_no": 5,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "SPEC-001: Topology Input, Owner-Held TOML Policy, Configurable Channels, Immutable Publication & Revocation",
       "type": "spec"
     },
@@ -188,7 +188,7 @@
       "rev_id": "rev_r56dg232yp3sezfew4kyzxvok4",
       "rev_no": 3,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation",
       "type": "spec"
     },
@@ -200,7 +200,7 @@
       "rev_id": "rev_brsuaoe2goiopegdf45soudwue",
       "rev_no": 5,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "SPEC-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 Integration, Guide & CLI",
       "type": "spec"
     },
@@ -212,7 +212,7 @@
       "rev_id": "rev_egzlldluii4fg7xpatzjosxyci",
       "rev_no": 5,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets",
       "type": "spec"
     },
@@ -224,7 +224,7 @@
       "rev_id": "rev_ekl5nmvelgrgdhp4ndnto6j7z4",
       "rev_no": 3,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "CONF-001: 64x64 Authorization & Channel Matrix, Noninterference, Policy & Revocation Conformance Suite",
       "type": "conformance"
     },
@@ -236,7 +236,7 @@
       "rev_id": "rev_7j567co4ae7iajv5hem47k2sdq",
       "rev_no": 3,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite",
       "type": "conformance"
     },
@@ -248,7 +248,7 @@
       "rev_id": "rev_pnlcf6ag5rppmsvpuc72bhvpcm",
       "rev_no": 4,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "CONF-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 & CLI Conformance Suite",
       "type": "conformance"
     },
@@ -260,7 +260,7 @@
       "rev_id": "rev_fbizslhqj4yiwuf62zg3hteq3q",
       "rev_no": 5,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite",
       "type": "conformance"
     }

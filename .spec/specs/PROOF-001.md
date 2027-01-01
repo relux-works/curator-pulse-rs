@@ -2,7 +2,7 @@
 
 <!-- spec-sync: key=PROOF-001 type=proof state=accepted rev_no=1 rev_id=rev_xymk77hjedkzu4pcamoitdnzm4 -->
 
-> **Key:** `PROOF-001` · **Type:** `proof` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r1` (`rev_xymk77hjedkzu4pcamoitdnzm4`)
+> **Key:** `PROOF-001` · **Type:** `proof` · **State:** `accepted` · **Support:** `unsupported` · **Revision:** `r1` (`rev_xymk77hjedkzu4pcamoitdnzm4`)
 > **Grounded On:** [FSPEC-001](./FSPEC-001.md), [FSPEC-002](./FSPEC-002.md), [FSPEC-003](./FSPEC-003.md)
 
 ## 1. Scope & Non-Goals

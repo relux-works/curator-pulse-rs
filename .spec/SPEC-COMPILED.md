@@ -1,6 +1,6 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `150`
+- **Board Sequence (`board_seq`):** `155`
 - **Published Nodes:** `13` (`21` support edges)
 
 ## Table of Contents
@@ -9,7 +9,7 @@
   - [`AXIOM-001` — AXIOM-001: Curator Pulse RS — Verified Directory Visibility, Noninterference & Authority Boundaries](./specs/AXIOM-001.md) (`accepted`)
 - **3. Formal Core Specifications (FSPECs)**
   - [`FSPEC-001` — FSPEC-001: Pure Core Visibility, Default-Deny, Soundness, Completeness & Hidden-Graph Noninterference](./specs/FSPEC-001.md) (`accepted`)
-  - [`FSPEC-002` — FSPEC-002: Pure Core Supervision Acyclicity, Non-Self Supervision & Escalation Termination](./specs/FSPEC-002.md) (`accepted`)
+  - [`FSPEC-002` — FSPEC-002: Pure Core Supervision Acyclicity, Escalation Termination & Hierarchical Landlord Accountability](./specs/FSPEC-002.md) (`accepted`)
   - [`FSPEC-003` — FSPEC-003: Pure Core Directed Routing, Guest Gateway Isolation, Local Refinement & Safe Bounded Rendering](./specs/FSPEC-003.md) (`accepted`)
 - **4. Formal Proofs & Theorem Suites (PROOFs)**
   - [`PROOF-001` — PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003)](./specs/PROOF-001.md) (`accepted`)
@@ -202,9 +202,9 @@ Unified caller check precedence across ALL query functions (`effective_observe_m
 
 ---
 
-### FSPEC-002: Pure Core Supervision Acyclicity, Non-Self Supervision & Escalation Termination
+### FSPEC-002: Pure Core Supervision Acyclicity, Escalation Termination & Hierarchical Landlord Accountability
 
-- **Key:** `FSPEC-002` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r1` (`rev_ykisugfvff72wcjf52lber75ny`)
+- **Key:** `FSPEC-002` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r2` (`rev_g7yvybesq2ps2es4qzjgyyypry`)
 - **Grounded On:** `AXIOM-001`
 - **Supports:** `FSPEC-003`, `PROOF-001`, `SPEC-001`
 
@@ -232,6 +232,8 @@ Every rule below MUST be 100% machine-proven in `PROOF-001` with `0` `conformanc
 | `CP-SUP-002` | `pulse_core::supervision::validate_supervision` | `decided` | **Biconditional Graph Acyclicity (`accepted_graph_acyclic`):** For every seat `i < seat_count`, at most `seat_count` parent lookups (at most `seat_count - 1` seat-to-seat edges) MUST reach `NO_SEAT`; otherwise `validate_supervision` MUST refuse `SupervisionCycle`. `validate_supervision(seat_count, supervisors) == Ok(())` MUST hold **iff** `1 <= seat_count <= 64`, every parent is `NO_SEAT` or `< seat_count`, AND no seat `i < seat_count` reaches itself in any `k >= 1` parent hops. |
 | `CP-SUP-003` | `pulse_core::supervision::validate_policy` | `decided` | **Non-Root Authorized Escalation (`nonroot_has_authorized_escalation`):** `validate_policy(g)` MUST run `validate_supervision`, reject unused high bits (`>= seat_count`) in any mask (`PolicyCorrupt`), reject any `message_grants[i] & !observe_grants[i] != 0` (`MessageWithoutObserve`), reject `(is_guest & is_gateway) != 0` (`GuestDirectGrantForbidden`), reject ANY seat whose `supervisors[i]` is a guest seat (`GuestDirectGrantForbidden`), require every non-guest `i` to have `gateway_target[i] == NO_SEAT` (`GuestDirectGrantForbidden`), require every active guest `i` to have an active gateway `gw = gateway_target[i]` (`gw < seat_count`, `has_bit(is_gateway, gw)`, `!has_bit(revoked_mask, gw)`, `gw != i`) with **EXACTLY** `observe_grants[i] == bit_of(gw)` and `message_grants[i] == bit_of(gw)` (`GuestDirectGrantForbidden`, and revoked guests have `observe_grants[i] == 0 && message_grants[i] == 0` or only gateway), and require every active non-root non-guest `i` (`p = supervisors[i] != NO_SEAT`) to have `p` active (`!has_bit(revoked_mask, p)`) and explicitly present in BOTH `observe_grants[i]` and `message_grants[i]` (`SupervisorNotAuthorized`). Consequently, whenever `validate_policy(g) == Ok(())`, every active non-root seat has an active, distinct, observe-and-message-authorized escalation target via `check_route`. |
 | `CP-SUP-004` | `pulse_core::supervision::escalation_chain` | `decided` | **Escalation Termination (`escalation_terminates`):** For every graph `g` with `validate_policy(g) == Ok(())` and every active seat `c < g.seat_count`, `escalation_chain(g, c)` MUST return `Ok(path)` where: (a) if `c` is non-guest, `1 <= path.len <= g.seat_count` (at most `seat_count - 1` edges), `path.hops[0] == c`, every consecutive edge `path.hops[k+1] == g.supervisors[path.hops[k]]` is an active non-guest authorized route (`check_route(g, hops[k], hops[k+1]) == Ok(AskSupervisor)`), all hops are pairwise distinct, `g.supervisors[path.hops[path.len - 1]] == NO_SEAT`, and `path.terminates_at_root == true`; (b) if `c` is guest, `path.len == 2`, `path.hops[0] == c`, `path.hops[1] == g.gateway_target[c]`, `check_route(g, c, hops[1]) == Ok(GatewayOnly)`, and `path.terminates_at_gateway == true`. |
+| `CP-SUP-005` | `pulse_core::landlord::validate_landlords` | `decided` | **Biconditional Total Landlord Accountability (`landlord_total_accountability`):** `validate_landlords(g, landlord_count, direct_landlords)` MUST invoke `validate_policy(g)`, reject `landlord_count > 64` or any trailing slot `i >= g.seat_count` with `direct_landlords[i] != NO_LANDLORD` (`PolicyCorrupt`), reject any seat `i < g.seat_count` (active or revoked) with `direct_landlords[i] != NO_LANDLORD && direct_landlords[i] >= landlord_count` (`LandlordUnknown`), and require every active seat `s < g.seat_count` to resolve via `resolve_effective_landlord` to `< landlord_count` (with active guests requiring explicit `direct_landlords[s] != NO_LANDLORD`, refusing `LandlordMissing` otherwise). `validate_landlords(g, lc, dl) == Ok(())` MUST hold **iff** `ValidPolicy(g)`, `lc <= 64`, all assigned indices `< lc`, trailing slots equal `NO_LANDLORD`, and every active seat resolves to `< lc` (with active guests direct-only), accompanied by positive acceptance witnesses. |
+| `CP-SUP-006` | `pulse_core::landlord::resolve_effective_landlord` | `decided` | **Hierarchical Inheritance, Guest Isolation & Relevant-Set Equivariance (`landlord_inheritance_and_noninterference`):** For every valid policy `g` (`ValidPolicy(g)`), `lc <= 64`, and active seat `s`, `resolve_effective_landlord(g, lc, dl, s)` MUST be total (always returning `ok (.Ok r)` or exact `ok (.Err e)`), MUST stop immediately at the first explicit `dl[cur] != NO_LANDLORD` returning `{ landlord: dl[cur], source_seat: cur, inherited: cur != s }` (or `LandlordUnknown` if `dl[cur] >= lc`), MUST refuse `LandlordMissing` for any guest with `dl[s] == NO_LANDLORD` (never walking to an internal supervisor) or any root with `dl[root] == NO_LANDLORD`, MUST satisfy exact one-step hierarchy recursion and sufficient-fuel equivalence, AND MUST satisfy exact result-mapping equivariance `resolve_effective_landlord g2 lc2 dl2 (phi s1) = mapResolutionResult phi sigma (resolve_effective_landlord g1 lc1 dl1 s1)` under any relevant-set correspondence `(phi, sigma)` preserving `is_guest`, `revoked_mask`, `supervisors`, `NO_LANDLORD`, and `< lc` validity along `ChainNodes(g1, s1)` (implying off-chain and guest noninterference under arbitrary hidden insertions, deletions, and re-indexing). |
 
 ## 3. State Machine, Verdict Semantics & Data Model
 
@@ -286,11 +288,14 @@ All supervision functions are total, deterministic, zero-allocation, and bounded
 | `CP-SUP-003` | `PulseCore.Proofs.nonroot_has_authorized_escalation` | `direct_call` (`pulse_core::supervision::validate_policy`) |
 | `CP-SUP-004` | `PulseCore.Proofs.escalation_terminates` | `direct_call` (`pulse_core::supervision::escalation_chain`) |
 
+| `CP-SUP-005` | `PulseCore.Proofs.landlord_total_accountability` | `direct_call` (`pulse_core::landlord::validate_landlords`) |
+| `CP-SUP-006` | `PulseCore.Proofs.landlord_inheritance_and_noninterference` | `direct_call` (`pulse_core::landlord::resolve_effective_landlord`) |
+
 ---
 
 ### FSPEC-003: Pure Core Directed Routing, Guest Gateway Isolation, Local Refinement & Safe Bounded Rendering
 
-- **Key:** `FSPEC-003` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r1` (`rev_couhajf6rvgthszsefdjkt5q3y`)
+- **Key:** `FSPEC-003` · **Type:** `fspec` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `2` · **Revision:** `r1` (`rev_couhajf6rvgthszsefdjkt5q3y`)
 - **Grounded On:** `FSPEC-001`, `FSPEC-002`
 - **Supports:** `PROOF-001`, `SPEC-001`, `SPEC-003`, `SPEC-004`
 
@@ -415,7 +420,7 @@ All internal helpers (`bit_of`, `has_bit`, `valid_seat_mask`, `walk_to_root`, `p
 
 ### PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003)
 
-- **Key:** `PROOF-001` · **Type:** `proof` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r1` (`rev_xymk77hjedkzu4pcamoitdnzm4`)
+- **Key:** `PROOF-001` · **Type:** `proof` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `3` · **Revision:** `r1` (`rev_xymk77hjedkzu4pcamoitdnzm4`)
 - **Grounded On:** `FSPEC-001`, `FSPEC-002`, `FSPEC-003`
 
 ## 1. Scope & Non-Goals
@@ -490,7 +495,7 @@ Verification MUST fail closed on any of the following conditions:
 
 ### SPEC-001: Topology Input, Owner-Held TOML Policy, Configurable Channels, Immutable Publication & Revocation
 
-- **Key:** `SPEC-001` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r5` (`rev_aifzdm4h24ku5e57ohhyx4uvhq`)
+- **Key:** `SPEC-001` · **Type:** `spec` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `3` · **Revision:** `r5` (`rev_aifzdm4h24ku5e57ohhyx4uvhq`)
 - **Grounded On:** `FSPEC-001`, `FSPEC-002`, `FSPEC-003`
 - **Supports:** `CONF-001`, `SPEC-002`
 
@@ -658,7 +663,7 @@ execution_class = "guest"
 
 ### SPEC-002: Kernel Principal Binding, Descriptor-Anchored Custody & Fail-Closed Authority Separation
 
-- **Key:** `SPEC-002` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r3` (`rev_r56dg232yp3sezfew4kyzxvok4`)
+- **Key:** `SPEC-002` · **Type:** `spec` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `4` · **Revision:** `r3` (`rev_r56dg232yp3sezfew4kyzxvok4`)
 - **Grounded On:** `FSPEC-001`, `SPEC-001`
 - **Supports:** `CONF-002`, `SPEC-003`, `SPEC-004`
 
@@ -723,7 +728,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ### SPEC-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 Integration, Guide & CLI
 
-- **Key:** `SPEC-003` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r5` (`rev_brsuaoe2goiopegdf45soudwue`)
+- **Key:** `SPEC-003` · **Type:** `spec` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `5` · **Revision:** `r5` (`rev_brsuaoe2goiopegdf45soudwue`)
 - **Grounded On:** `FSPEC-003`, `SPEC-002`
 - **Supports:** `CONF-003`, `SPEC-004`
 
@@ -856,7 +861,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ### SPEC-004: Independent Host Delivery Auth, Ack-Only Contract, 25ms Advisory Readiness & Perf Budgets
 
-- **Key:** `SPEC-004` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `6` · **Revision:** `r5` (`rev_egzlldluii4fg7xpatzjosxyci`)
+- **Key:** `SPEC-004` · **Type:** `spec` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `6` · **Revision:** `r5` (`rev_egzlldluii4fg7xpatzjosxyci`)
 - **Grounded On:** `FSPEC-003`, `SPEC-002`, `SPEC-003`
 - **Supports:** `CONF-004`
 
@@ -938,7 +943,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ### CONF-001: 64x64 Authorization & Channel Matrix, Noninterference, Policy & Revocation Conformance Suite
 
-- **Key:** `CONF-001` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r3` (`rev_ekl5nmvelgrgdhp4ndnto6j7z4`)
+- **Key:** `CONF-001` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `4` · **Revision:** `r3` (`rev_ekl5nmvelgrgdhp4ndnto6j7z4`)
 - **Grounded On:** `SPEC-001`
 
 ## 1. Abstract, Scope & Non-Goals
@@ -981,7 +986,7 @@ Covers 100% of `CP-POL-001`–`CP-POL-005` with positive, negative, boundary, an
 
 ### CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite
 
-- **Key:** `CONF-002` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r3` (`rev_7j567co4ae7iajv5hem47k2sdq`)
+- **Key:** `CONF-002` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `5` · **Revision:** `r3` (`rev_7j567co4ae7iajv5hem47k2sdq`)
 - **Grounded On:** `SPEC-002`
 
 ## 1. Abstract, Scope & Non-Goals
@@ -1022,7 +1027,7 @@ Covers 100% of `CP-AUTH-001`–`CP-AUTH-004`.
 
 ### CONF-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 & CLI Conformance Suite
 
-- **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `6` · **Revision:** `r4` (`rev_pnlcf6ag5rppmsvpuc72bhvpcm`)
+- **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `6` · **Revision:** `r4` (`rev_pnlcf6ag5rppmsvpuc72bhvpcm`)
 - **Grounded On:** `SPEC-003`
 
 ## 1. Abstract, Scope & Non-Goals
@@ -1063,7 +1068,7 @@ Covers 100% of `CP-VIEW-001`–`CP-VIEW-004`.
 
 ### CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite
 
-- **Key:** `CONF-004` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `7` · **Revision:** `r5` (`rev_fbizslhqj4yiwuf62zg3hteq3q`)
+- **Key:** `CONF-004` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `7` · **Revision:** `r5` (`rev_fbizslhqj4yiwuf62zg3hteq3q`)
 - **Grounded On:** `SPEC-004`
 
 ## 1. Abstract, Scope & Non-Goals
