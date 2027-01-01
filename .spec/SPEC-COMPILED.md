@@ -1,6 +1,6 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `112`
+- **Board Sequence (`board_seq`):** `114`
 - **Published Nodes:** `13` (`21` support edges)
 
 ## Table of Contents
@@ -21,7 +21,7 @@
 - **9. Executable Conformance Suites**
   - [`CONF-001` — CONF-001: 64x64 Authorization & Channel Matrix, Noninterference, Policy & Revocation Conformance Suite](./specs/CONF-001.md) (`accepted`)
   - [`CONF-002` — CONF-002: Principal Binding, Spoofing Refusal, Descriptor Custody & Revocation Conformance Suite](./specs/CONF-002.md) (`accepted`)
-  - [`CONF-003` — CONF-003: directory-view/v1, SPEC-025 (env:{}) Parity, Prompt-Injection & CLI Conformance Suite](./specs/CONF-003.md) (`accepted`)
+  - [`CONF-003` — CONF-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 & CLI Conformance Suite](./specs/CONF-003.md) (`accepted`)
   - [`CONF-004` — CONF-004: Delivery Auth Seam, Ack-Only Contract, 25ms Monotonic Readiness & Perf Budget Suite](./specs/CONF-004.md) (`accepted`)
 
 ---
@@ -1020,33 +1020,33 @@ Covers 100% of `CP-AUTH-001`–`CP-AUTH-004`.
 
 ---
 
-### CONF-003: directory-view/v1, SPEC-025 (env:{}) Parity, Prompt-Injection & CLI Conformance Suite
+### CONF-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 & CLI Conformance Suite
 
-- **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `6` · **Revision:** `r1` (`rev_oep5dmkpcha3ua6f6luw64hoou`)
+- **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `6` · **Revision:** `r2` (`rev_ru2kv53xwofl5ux2np7qfm5phm`)
 - **Grounded On:** `SPEC-003`
 
 ## 1. Abstract, Scope & Non-Goals
 
-Executable conformance vector suite (`CONF-003`) verifying `SPEC-003` (`CP-VIEW-001`–`CP-VIEW-004`): noninterfering `directory-view/v1` closed JSON schema, exact `SPEC-025` `attachment-provider/v1` (`slot=directory`, `env: {}`) interoperability, prompt-injection-safe bounded guide rendering (`<= 1024` bytes, `<= 6` peers, `0` subprocesses), and standalone `curator-pulse` CLI subcommands.
+Executable conformance vector suite (`CONF-003`) verifying `SPEC-003` (`CP-VIEW-001`–`CP-VIEW-004`): noninterfering `directory-view/v2` closed JSON schema with strict `directory-view/v1` dual-reader migration, ordered per-seat communication channel projection (`curator_host` | `matrix`), exact `SPEC-025` `attachment-provider/v1` (`slot=directory`, `env: {}`) interoperability, unchanged Lean-verified canonical guide rendering (`<= 590` bytes, `<= 6` peers, `0` subprocesses), and standalone `curator-pulse` CLI subcommands.
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
 
 ### Metadata
 - **Vector Path (`vector_path`):** `crates/pulse-cli/tests/conf_directory_cli.rs`
 - **Runner Tool (`runner_tool`):** `TOOL-002`
-- **Out of Scope:** External session host rendering internals.
+- **Out of Scope:** External session host rendering internals and external transport delivery daemons.
 
 ## 2. Terminology & Numbered Rule Inventory
 
 | Vector ID | Governing Rule | State | Requirement |
 | --- | --- | --- | --- |
-| `CONF-003-01` | `CP-VIEW-001` | `decided` | Unknown fields or `policy_generation` in `directory-view/v1` refuse `view_invalid`; guest views assert `supervisor == null`, `peers == []`, `visible_peer_count == 0`, and `gateway.route_mode == "gateway_only"`. |
-| `CONF-003-02` | `CP-VIEW-002` | `decided` | `attach-provider` parses all 8 `AttachmentRequest` fields, emits strictly closed 7-field `AttachmentResponse` (`provider: "curator-pulse"`, `env: {}`, `ingress: false`, `<= 65536` bytes stdout, exit `0`), handles `op == "check"` with `seat == "check"`, requires non-empty diagnostic `code`/`message` and `error: Some(...)` on `unavailable`, and verifies S4 zero-`CURATOR_*`-env compliance. |
-| `CONF-003-03` | `CP-VIEW-003` | `decided` | Prompt-injection corpus (ANSI `\x1b[31m`, OSC `\x1b]`, CR `\r`, LF `\n`, NUL `\0`, `..`, quotes, backticks, `## System` injection) refused across all label slots; `guide` output strictly `<= 1024` bytes (max 590 B) and `<= 6` peers even for 64-seat visible graphs, with tampered on-disk `guide_block` rejected (`view_invalid`). |
-| `CONF-003-04` | `CP-VIEW-004` | `decided` | Real binary E2E for `whoami`, `peers`, `route <target>` (via `check_local_route` including guest gateway alias), `guide`, `simulate-route` (`authoritative: false`), `--help`, `--version`, hidden-target `access_denied`, and observe-only `route_denied`. |
+| `CONF-003-01` | `CP-VIEW-001` | `decided` | Strict `directory-view/v1` and `directory-view/v2` schema fixtures: unknown fields, nested unknown channel fields, `policy_generation`, mixed `v1`-with-channels or `v2`-missing-channels, empty channels on messageable peers/present supervisors, non-empty channels on observe-only peers/absent supervisors, `curator_host` target mismatch, and non-`matrix` guest gateway channels all refuse `view_invalid`; guest views assert `supervisor == null`, `supervisor_channels == []`, `peers == []`, `visible_peer_count == 0`, and `gateway.route_mode == "gateway_only"`. |
+| `CONF-003-02` | `CP-VIEW-002` | `decided` | `attach-provider` parses all 8 `AttachmentRequest` fields across both `--view` and `--store` params, rejects malformed channel views with `custody_failed` without echoing endpoint values in diagnostics, emits strictly closed 7-field `AttachmentResponse` (`provider: "curator-pulse"`, `env: {}`, `ingress: false`, `<= 65536` bytes stdout, exit `0`), handles `op == "check"` with `seat == "check"`, requires non-empty diagnostic `code`/`message` and `error: Some(...)` on `unavailable`, and verifies S4 zero-`CURATOR_*`-env compliance. |
+| `CONF-003-03` | `CP-VIEW-003` | `decided` | Prompt-injection corpus (ANSI `\x1b[31m`, OSC `\x1b]`, CR `\r`, LF `\n`, NUL `\0`, `..`, quotes, backticks, `## System` injection) refused across all label and channel target slots; canonical `guide_block` remains strictly unchanged (`<= 590` bytes max, `<= 6` peers, `0` subprocesses, `0` network calls), with tampered on-disk `guide_block` rejected (`view_invalid`). |
+| `CONF-003-04` | `CP-VIEW-004` | `decided` | Real binary E2E golden tests covering `whoami`, `peers` (6-column text + JSON), `route <target>` (JSON + text `<mode>\t<kind>:<target>,...` / `<mode>` for empty channels, across local `curator_host`, remote `matrix`, dual-channel priority order, guest public gateway alias, and legacy `v1` views), `guide`, `simulate-route` (`authoritative: false`, guest public channels only, refused `channels: []`), `--help`, `--version`, hidden-target `access_denied`, and observe-only `route_denied`. |
 
 ## 3. Verdict Semantics
-Validates both library functions and compiled `curator-pulse` binary subprocess invocations.
+Validates both library functions and compiled `curator-pulse` binary subprocess invocations across `directory-view/v1` and `directory-view/v2`.
 
 ## 4. Execution Contract
 ```text
@@ -1054,7 +1054,7 @@ rust-test --project . --remote <build-host> test
 ```
 
 ## 5. Security & Hygiene Invariants
-Verifies zero forbidden `CURATOR_*` env emissions and tampered `guide_block` re-verification refusal.
+Verifies zero forbidden `CURATOR_*` env emissions, zero channel leakage in attachment diagnostics, and tampered view/channel re-verification refusal.
 
 ## 6. Conformance Matrix
 Covers 100% of `CP-VIEW-001`–`CP-VIEW-004`.
