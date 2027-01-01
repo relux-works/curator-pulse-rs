@@ -3,7 +3,7 @@
 > Generated specification snapshot from published knowledge nodes (accepted, superseded, deprecated, retired). Do not hand-edit; regenerate from the source knowledge board.
 
 - **Project:** `Curator Pulse RS`
-- **Board Sequence (`board_seq`):** `155`
+- **Board Sequence (`board_seq`):** `157`
 - **Published Nodes:** `13` (`21` epistemic edges)
 - **Artifacts:** [SPEC-COMPILED.md](./SPEC-COMPILED.md) · [spec-graph.json](./spec-graph.json) · `./specs/<KEY>.md`
 
@@ -13,7 +13,7 @@
 |---|---|---|---|---|---|
 | [AXIOM-001](./specs/AXIOM-001.md) | `axiom` | `accepted` | `supported` | r1 (`rev_xzg2ymmwe56aovgcvw6yih6jri`) | AXIOM-001: Curator Pulse RS — Verified Directory Visibility, Noninterference & Authority Boundaries |
 | [FSPEC-001](./specs/FSPEC-001.md) | `fspec` | `accepted` | `supported` | r1 (`rev_bnl3dn3jq54crqcdggzvlif5jm`) | FSPEC-001: Pure Core Visibility, Default-Deny, Soundness, Completeness & Hidden-Graph Noninterference |
-| [FSPEC-002](./specs/FSPEC-002.md) | `fspec` | `accepted` | `supported` | r2 (`rev_g7yvybesq2ps2es4qzjgyyypry`) | FSPEC-002: Pure Core Supervision Acyclicity, Escalation Termination & Hierarchical Landlord Accountability |
+| [FSPEC-002](./specs/FSPEC-002.md) | `fspec` | `accepted` | `supported` | r3 (`rev_pp7t7phyhqnqei3axza2s2as7i`) | FSPEC-002: Pure Core Supervision Acyclicity, Escalation Termination & Hierarchical Landlord Accountability |
 | [FSPEC-003](./specs/FSPEC-003.md) | `fspec` | `accepted` | `unsupported` | r1 (`rev_couhajf6rvgthszsefdjkt5q3y`) | FSPEC-003: Pure Core Directed Routing, Guest Gateway Isolation, Local Refinement & Safe Bounded Rendering |
 | [PROOF-001](./specs/PROOF-001.md) | `proof` | `accepted` | `unsupported` | r1 (`rev_xymk77hjedkzu4pcamoitdnzm4`) | PROOF-001: Lean 4 Code-in-Lean Proofs for Pulse Core (FSPEC-001..003) |
 | [SPEC-001](./specs/SPEC-001.md) | `spec` | `accepted` | `unsupported` | r5 (`rev_aifzdm4h24ku5e57ohhyx4uvhq`) | SPEC-001: Topology Input, Owner-Held TOML Policy, Configurable Channels, Immutable Publication & Revocation |

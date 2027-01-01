@@ -1,5 +1,5 @@
 {
-  "board_seq": 155,
+  "board_seq": 157,
   "edges": [
     {
       "kind": "supports",
@@ -137,8 +137,8 @@
       "entity_id": "ent_u6nilyxf7a7xxzsu6v2lpocngq",
       "file": "specs/FSPEC-002.md",
       "key": "FSPEC-002",
-      "rev_id": "rev_g7yvybesq2ps2es4qzjgyyypry",
-      "rev_no": 2,
+      "rev_id": "rev_pp7t7phyhqnqei3axza2s2as7i",
+      "rev_no": 3,
       "state": "accepted",
       "support_state": "supported",
       "title": "FSPEC-002: Pure Core Supervision Acyclicity, Escalation Termination & Hierarchical Landlord Accountability",

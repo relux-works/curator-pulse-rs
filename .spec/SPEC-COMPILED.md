@@ -1,6 +1,6 @@
 # Curator Pulse RS — Unified Compiled Specification
 
-- **Board Sequence (`board_seq`):** `155`
+- **Board Sequence (`board_seq`):** `157`
 - **Published Nodes:** `13` (`21` support edges)
 
 ## Table of Contents
@@ -204,7 +204,7 @@ Unified caller check precedence across ALL query functions (`effective_observe_m
 
 ### FSPEC-002: Pure Core Supervision Acyclicity, Escalation Termination & Hierarchical Landlord Accountability
 
-- **Key:** `FSPEC-002` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r2` (`rev_g7yvybesq2ps2es4qzjgyyypry`)
+- **Key:** `FSPEC-002` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r3` (`rev_pp7t7phyhqnqei3axza2s2as7i`)
 - **Grounded On:** `AXIOM-001`
 - **Supports:** `FSPEC-003`, `PROOF-001`, `SPEC-001`
 

@@ -1,8 +1,8 @@
 # FSPEC-002: Pure Core Supervision Acyclicity, Escalation Termination & Hierarchical Landlord Accountability
 
-<!-- spec-sync: key=FSPEC-002 type=fspec state=accepted rev_no=2 rev_id=rev_g7yvybesq2ps2es4qzjgyyypry -->
+<!-- spec-sync: key=FSPEC-002 type=fspec state=accepted rev_no=3 rev_id=rev_pp7t7phyhqnqei3axza2s2as7i -->
 
-> **Key:** `FSPEC-002` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r2` (`rev_g7yvybesq2ps2es4qzjgyyypry`)
+> **Key:** `FSPEC-002` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r3` (`rev_pp7t7phyhqnqei3axza2s2as7i`)
 > **Grounded On:** [AXIOM-001](./AXIOM-001.md)
 > **Supports:** [FSPEC-003](./FSPEC-003.md), [PROOF-001](./PROOF-001.md), [SPEC-001](./SPEC-001.md)
 
