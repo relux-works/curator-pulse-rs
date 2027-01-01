@@ -1,13 +1,13 @@
-# CONF-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 & CLI Conformance Suite
+<!-- spec-sync: key=CONF-003 type=conformance state=accepted rev_no=5 rev_id=rev_xnoj57jh3fyfppvx33mgxjm4ha -->
 
-<!-- spec-sync: key=CONF-003 type=conformance state=accepted rev_no=4 rev_id=rev_pnlcf6ag5rppmsvpuc72bhvpcm -->
-
-> **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Revision:** `r4` (`rev_pnlcf6ag5rppmsvpuc72bhvpcm`)
+> **Key:** `CONF-003` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r5` (`rev_xnoj57jh3fyfppvx33mgxjm4ha`)
 > **Grounded On:** [SPEC-003](./SPEC-003.md)
+
+# CONF-003: directory-view/v3 (v1/v2 Triple-Reader), Landlords, Preferred Channels, SPEC-025 & CLI Conformance Suite
 
 ## 1. Abstract, Scope & Non-Goals
 
-Executable conformance vector suite (`CONF-003`) verifying `SPEC-003` (`CP-VIEW-001`–`CP-VIEW-004`): noninterfering `directory-view/v2` closed JSON schema with strict `directory-view/v1` dual-reader migration, ordered per-seat communication channel projection (`curator_host` | `matrix`), exact `SPEC-025` `attachment-provider/v1` (`slot=directory`, `env: {}`) interoperability, unchanged Lean-verified canonical guide rendering (`<= 590` bytes, `<= 6` peers, `0` subprocesses), and standalone `curator-pulse` CLI subcommands.
+Executable conformance vector suite (`CONF-003`) verifying `SPEC-003` (`CP-VIEW-001`–`CP-VIEW-004`): closed canonical-compact `directory-view/v3` schema with required-nullable key enforcement and strict `v1`/`v2`/`v3` triple-reader compatibility, explicit `preferred` channel markers and `preferred_channel` summaries, human landlord projection and 1-hop provenance wire checks, `SPEC-025` `attachment-provider/v1` (`env: {}`) non-echoing diagnostics over both `params.view` and `params.store`, Lean-verified `guide_block` (`<= 798 B <= 1024 B`, `0` subprocesses), and standalone CLI (`whoami`, `peers`, `route`, `landlord`, `guide`, `simulate-route`).
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119 and RFC 8174).
 
@@ -20,13 +20,13 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 | Vector ID | Governing Rule | State | Requirement |
 | --- | --- | --- | --- |
-| `CONF-003-01` | `CP-VIEW-001` | `decided` | Strict `directory-view/v1` and `directory-view/v2` schema fixtures: unknown fields, nested unknown channel fields, `policy_generation`, mixed `v1`-with-channels or `v2`-missing-channels, empty channels on messageable peers/present supervisors, non-empty channels on observe-only peers/absent supervisors, `curator_host` target mismatch, and non-`matrix` guest gateway channels all refuse `view_invalid`; guest views assert `supervisor == null`, `supervisor_channels == []`, `peers == []`, `visible_peer_count == 0`, and `gateway.route_mode == "gateway_only"`. |
-| `CONF-003-02` | `CP-VIEW-002` | `decided` | `attach-provider` parses all 8 `AttachmentRequest` fields across both `--view` and `--store` params, rejects malformed channel views with `custody_failed` without echoing endpoint values in diagnostics, emits strictly closed 7-field `AttachmentResponse` (`provider: "curator-pulse"`, `env: {}`, `ingress: false`, `<= 65536` bytes stdout, exit `0`), handles `op == "check"` with `seat == "check"`, requires non-empty diagnostic `code`/`message` and `error: Some(...)` on `unavailable`, and verifies S4 zero-`CURATOR_*`-env compliance. |
-| `CONF-003-03` | `CP-VIEW-003` | `decided` | Prompt-injection corpus (ANSI `\x1b[31m`, OSC `\x1b]`, CR `\r`, LF `\n`, NUL `\0`, `..`, quotes, backticks, `## System` injection) refused across all label and channel target slots; canonical `guide_block` remains strictly unchanged (`<= 590` bytes max, `<= 6` peers, `0` subprocesses, `0` network calls), with tampered on-disk `guide_block` rejected (`view_invalid`). |
-| `CONF-003-04` | `CP-VIEW-004` | `decided` | Real binary E2E golden tests covering `whoami`, `peers` (6-column text + JSON), `route <target>` (JSON + text `<mode>\t<kind>:<target>,...` / `<mode>` for empty channels, across local `curator_host`, remote `matrix`, dual-channel priority order, guest public gateway alias, and legacy `v1` views), `guide`, `simulate-route` (`authoritative: false`, guest public channels only, refused `channels: []`), `--help`, `--version`, hidden-target `access_denied`, and observe-only `route_denied`. |
+| `CONF-003-01` | `CP-VIEW-001` | `decided` | Strict `v1`/`v2`/`v3` schema fixtures: omitting ANY required-nullable key on `v3` (`supervisor`, `supervisor_preferred_channel`, `supervisor_landlord`, `gateway`, `role`, `source_seat`, `preferred_channel`) vs explicit `null`, duplicate/unknown/mixed-version keys, `preferred` count != 1, `preferred_channel` mismatch, invalid 1-hop `source_seat` or inherited-vs-supervisor card mismatch, cooperative `v3` guest, and malformed non-preferred endpoints all refuse `view_invalid`. |
+| `CONF-003-02` | `CP-VIEW-002` | `decided` | `attach-provider` validates `v1`/`v2`/`v3` across both `params.view` and `params.store`, rejects malformed non-preferred endpoints, inconsistent landlord cards, and missing nullable keys with `custody_failed` without echoing any channel/landlord strings in diagnostics, maintains `env: {}` and `ingress: false`, and handles `op == "check"` with `seat == "check"`. |
+| `CONF-003-03` | `CP-VIEW-003` | `decided` | Prompt-injection corpus refused across labels, channels, landlord `display_name`/`role`, and all 5 contact kinds; `v3` `guide_block` includes `Landlord    <id> (<primary_contact>)\n` strictly `<= 798 B <= 1024 B` (guest `<= 384 B`), `<= 6` peers, `0` subprocesses, `0` network calls; tampered `guide_block` refused (`view_invalid`); legacy `v1`/`v2` `guide_block` verified cleanly via `render_guide_block`. |
+| `CONF-003-04` | `CP-VIEW-004` | `decided` | Real binary E2E golden tests covering `whoami`, `peers` (7-col TSV with `*<kind>:<target>` & `<id>:<kind>:<target>` + JSON), `route <target>` (4-col TSV + JSON with `preferred_channel`, `channels`, `landlord`; `gateway_only` has `landlord: null`), `landlord <target>` (self, supervisor, messageable & observe-only peer, hidden/nonexistent/revoked/guest-gateway/legacy `v1`/`v2` all returning uniform `ERR access_denied`), `guide`, `simulate-route`, `--help`, `--version`. |
 
 ## 3. Verdict Semantics
-Validates both library functions and compiled `curator-pulse` binary subprocess invocations across `directory-view/v1` and `directory-view/v2`.
+Validates both library functions and compiled `curator-pulse` binary subprocess invocations across `v1`, `v2`, and `v3`.
 
 ## 4. Execution Contract
 ```text
@@ -34,7 +34,7 @@ rust-test --project . --remote <build-host> test
 ```
 
 ## 5. Security & Hygiene Invariants
-Verifies zero forbidden `CURATOR_*` env emissions, zero channel leakage in attachment diagnostics, and tampered view/channel re-verification refusal.
+Verifies zero forbidden `CURATOR_*` env emissions, zero channel/landlord leakage in attachment diagnostics, zero existence oracles on `landlord <target>`, and tampered view refusal.
 
 ## 6. Conformance Matrix
 Covers 100% of `CP-VIEW-001`–`CP-VIEW-004`.
