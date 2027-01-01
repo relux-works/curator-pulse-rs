@@ -1,5 +1,5 @@
 {
-  "board_seq": 169,
+  "board_seq": 171,
   "edges": [
     {
       "kind": "supports",
@@ -197,11 +197,11 @@
       "entity_id": "ent_kb5vdr4u5gpc3dhueyzihkw5yq",
       "file": "specs/SPEC-003.md",
       "key": "SPEC-003",
-      "rev_id": "rev_brsuaoe2goiopegdf45soudwue",
-      "rev_no": 5,
+      "rev_id": "rev_ooksrg7ouidzign2ps2dyo26g4",
+      "rev_no": 6,
       "state": "accepted",
-      "support_state": "unsupported",
-      "title": "SPEC-003: directory-view/v2 (v1 Dual-Reader), Channel Projection, SPEC-025 Integration, Guide & CLI",
+      "support_state": "supported",
+      "title": "SPEC-003: directory-view/v3 (v1/v2 Triple-Reader), Landlords, Preferred Channels, SPEC-025, Guide & CLI",
       "type": "spec"
     },
     {
