@@ -15,8 +15,9 @@ use pulse_cli::custody::read_regular_file_anchored;
 use pulse_cli::error::AppError;
 use pulse_cli::peercred::VerifiedPeerUid;
 use pulse_cli::schema::{
-    AttachmentRequest, AttachmentResponse, AttachmentStatus, ChannelEndpoint, ChannelKind,
-    DeliveryRefusalCode, ExecutionClass, GatewayBinding, GrantEntry, MAX_POLICY_FILE_BYTES,
+    AttachmentRequest, AttachmentResponse, AttachmentStatus, ChannelEndpointInput, ChannelKind,
+    DeliveryRefusalCode, ExecutionClass, GatewayBinding, GrantEntry, LandlordCardInput,
+    LandlordChannelInput, LandlordChannelKind, MAX_POLICY_FILE_BYTES,
     PROTOCOL_ATTACHMENT_PROVIDER, PrincipalBinding, PulsePolicy, SCHEMA_PULSE_POLICY,
     SCHEMA_TOPOLOGY_EXPORT, SLOT_DIRECTORY, SeatClass, TopologyExport, TopologySeat,
 };
@@ -110,6 +111,44 @@ fn build_fixture(my_uid: u32, alpha_exec: ExecutionClass) -> (TopologyExport, Pu
 
     let owner_uid = my_uid.wrapping_add(101);
 
+    let mut landlords = BTreeMap::new();
+    landlords.insert(
+        "owner-alice".to_string(),
+        LandlordCardInput {
+            display_name: "Alice Operator".to_string(),
+            role: Some("Fleet Lead".to_string()),
+            cooperative_shared: true,
+            channels: vec![
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Matrix,
+                    target: "@alice-human:example.invalid".to_string(),
+                    preferred: true,
+                },
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Email,
+                    target: "alice@example.invalid".to_string(),
+                    preferred: false,
+                },
+            ],
+        },
+    );
+    landlords.insert(
+        "client-bob".to_string(),
+        LandlordCardInput {
+            display_name: "Bob External".to_string(),
+            role: Some("Guest Sponsor".to_string()),
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Email,
+                target: "bob-public@guest.example".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    let mut seat_landlords = BTreeMap::new();
+    seat_landlords.insert("seat-root".to_string(), "owner-alice".to_string());
+    seat_landlords.insert("seat-guest".to_string(), "client-bob".to_string());
+
     let policy = PulsePolicy {
         schema: SCHEMA_PULSE_POLICY.to_string(),
         policy_generation: 1,
@@ -118,6 +157,8 @@ fn build_fixture(my_uid: u32, alpha_exec: ExecutionClass) -> (TopologyExport, Pu
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
         channels: BTreeMap::new(),
+        landlords,
+        seat_landlords,
         grants: vec![
             GrantEntry {
                 from: "seat-alpha".to_string(),
@@ -257,6 +298,14 @@ fn cp_auth_001_ambient_env_cwd_arg_spoofing_ignored_and_refused()
         ],
         vec![
             "route".to_string(),
+            "seat-root".to_string(),
+            "--caller-uid".to_string(),
+            "0".to_string(),
+            "--view".to_string(),
+            alpha_view.to_string_lossy().into_owned(),
+        ],
+        vec![
+            "landlord".to_string(),
             "seat-root".to_string(),
             "--caller-uid".to_string(),
             "0".to_string(),
@@ -498,23 +547,26 @@ fn cp_auth_003_execution_class_isolation_and_ambiguous_denial()
     });
     pol_unbound.channels.insert(
         "seat-restricted".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
             target: "@restricted:secret.example".to_string(),
+            preferred: true,
         }],
     );
     pol_unbound.channels.insert(
         "seat-gw".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
             target: "@gateway-priv:secret.example".to_string(),
+            preferred: true,
         }],
     );
     pol_unbound.channels.insert(
         "seat-cross-unbound".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
             target: "@cross-priv:secret.example".to_string(),
+            preferred: true,
         }],
     );
     let topo_unbound_path = scratch.path().join("topo-unbound.json");
@@ -580,11 +632,42 @@ fn cp_auth_003_execution_class_isolation_and_ambiguous_denial()
     let mut pure_channels = BTreeMap::new();
     pure_channels.insert(
         "seat-worker-b".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
             target: "@worker-b:contour-b.example".to_string(),
+            preferred: true,
         }],
     );
+    let mut pure_landlords = BTreeMap::new();
+    pure_landlords.insert(
+        "owner-alpha".to_string(),
+        LandlordCardInput {
+            display_name: "Alpha Owner".to_string(),
+            role: Some("Contour A Lead".to_string()),
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Email,
+                target: "alpha-owner@example.invalid".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    pure_landlords.insert(
+        "owner-beta".to_string(),
+        LandlordCardInput {
+            display_name: "Beta Owner".to_string(),
+            role: Some("Contour B Lead".to_string()),
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Email,
+                target: "beta-owner@example.invalid".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    let mut pure_seat_landlords = BTreeMap::new();
+    pure_seat_landlords.insert("seat-root-a".to_string(), "owner-alpha".to_string());
+    pure_seat_landlords.insert("seat-root-b".to_string(), "owner-beta".to_string());
     let pure_cross_pol = PulsePolicy {
         schema: SCHEMA_PULSE_POLICY.to_string(),
         policy_generation: 1,
@@ -593,6 +676,8 @@ fn cp_auth_003_execution_class_isolation_and_ambiguous_denial()
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
         channels: pure_channels,
+        landlords: pure_landlords,
+        seat_landlords: pure_seat_landlords,
         grants: vec![
             GrantEntry {
                 from: "seat-lead-a".to_string(),

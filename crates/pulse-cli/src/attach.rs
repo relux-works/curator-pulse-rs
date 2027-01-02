@@ -8,7 +8,7 @@ use crate::peercred::VerifiedPeerUid;
 use crate::schema::{
     AttachmentDiagnostic, AttachmentRequest, AttachmentResponse, AttachmentStatus,
     MAX_ATTACH_STDIN_BYTES, MAX_ATTACH_STDOUT_BYTES, PROTOCOL_ATTACHMENT_PROVIDER, PROVIDER_NAME,
-    SLOT_DIRECTORY, label_from_str,
+    SLOT_DIRECTORY, from_json_slice_strict, label_from_str,
 };
 
 fn ok_response() -> AttachmentResponse {
@@ -155,7 +155,10 @@ fn check_store_path(path: &Path, expected_seat: Option<&str>) -> AttachmentRespo
             AppError::InputCustody
             | AppError::InputTooLarge
             | AppError::ViewInvalid
-            | AppError::LabelInvalid,
+            | AppError::LabelInvalid
+            | AppError::LandlordInvalid
+            | AppError::LandlordMissing
+            | AppError::LandlordUnknown,
         ) => unavailable_response(
             "custody_failed",
             "directory store failed custody or integrity verification",
@@ -192,7 +195,10 @@ fn check_view_path(path: &Path, expected_seat: Option<&str>) -> AttachmentRespon
             AppError::InputCustody
             | AppError::InputTooLarge
             | AppError::ViewInvalid
-            | AppError::LabelInvalid,
+            | AppError::LabelInvalid
+            | AppError::LandlordInvalid
+            | AppError::LandlordMissing
+            | AppError::LandlordUnknown,
         ) => unavailable_response(
             "custody_failed",
             "directory view failed custody or integrity verification",
@@ -213,7 +219,7 @@ pub fn handle_attachment_bytes(stdin_bytes: &[u8]) -> Result<Vec<u8>, AppError> 
         return Err(AppError::InputTooLarge);
     }
     let req: AttachmentRequest =
-        serde_json::from_slice(stdin_bytes).map_err(|_| AppError::AttachInvalid)?;
+        from_json_slice_strict(stdin_bytes).map_err(|_| AppError::AttachInvalid)?;
     let resp = handle_attachment_request(&req);
     resp.validate()?;
     let mut out = serde_json::to_vec(&resp).map_err(|_| AppError::AttachInvalid)?;

@@ -12,6 +12,11 @@ use crate::error::AppError;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+#[doc(hidden)]
+pub fn next_tmp_seq_for_test() -> u64 {
+    TMP_SEQ.load(Ordering::Relaxed)
+}
+
 #[cfg(target_os = "macos")]
 #[inline]
 fn mode_to_openat_arg(mode: libc::mode_t) -> libc::c_uint {
@@ -217,6 +222,40 @@ fn fsync_fd(fd: RawFd) -> Result<(), AppError> {
     Ok(())
 }
 
+#[allow(unsafe_code)]
+fn flock_retry(fd: RawFd, op: libc::c_int, fail_err: AppError) -> Result<(), AppError> {
+    loop {
+        if unsafe { libc::flock(fd, op) } == 0 {
+            return Ok(());
+        }
+        if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return Err(fail_err);
+    }
+}
+
+struct DirFlockGuard(OwnedFd);
+
+impl Drop for DirFlockGuard {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        let _ = unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+/// Dual-layer store lock retaining BOTH the anchored directory flock (`LOCK_SH`
+/// for managed readers/writers requiring lock-path stability, or `LOCK_EX` for
+/// lock-file installation/recovery/bootstrap) AND the `.store.lock` file flock
+/// for the ENTIRE lifetime of a managed transaction.
+///
+/// Field declaration order guarantees `_file_lock` drops before `_dir_lock`
+/// (exact reverse of acquisition order `dir_fd -> .store.lock`).
+pub struct StoreLockGuard {
+    _file_lock: OwnedFd,
+    _dir_lock: DirFlockGuard,
+}
+
 fn check_dir_stat(
     st: &libc::stat,
     is_strict_ancestor: bool,
@@ -390,33 +429,300 @@ impl DirHandle {
         Ok(Self { fd: next })
     }
 
+    fn verify_locked_inode(&self, comp: &CStr, fd: RawFd) -> Result<bool, AppError> {
+        let fd_st = fstat_fd(fd)?;
+        check_reg_stat(&fd_st, true, true)?;
+        if fd_st.st_nlink != 1 {
+            return Ok(false);
+        }
+        let Some(path_st) = fstatat_nofollow_opt(self.fd.as_raw_fd(), comp)? else {
+            return Ok(false);
+        };
+        check_reg_stat(&path_st, true, true)?;
+        Ok(fd_st.st_dev == path_st.st_dev
+            && fd_st.st_ino == path_st.st_ino
+            && path_st.st_nlink == 1)
+    }
+
     #[allow(unsafe_code)]
-    pub fn lock_exclusive(&self, lock_name: &str) -> Result<OwnedFd, AppError> {
-        let comp = validate_single_component(lock_name)?;
-        let flags = libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    fn open_and_lock_dir(
+        &self,
+        op: libc::c_int,
+        fail_err: AppError,
+    ) -> Result<DirFlockGuard, AppError> {
         let fd = unsafe {
             libc::openat(
                 self.fd.as_raw_fd(),
-                comp.as_ptr(),
-                flags,
-                mode_to_openat_arg(0o600),
+                c".".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
             )
         };
         if fd < 0 {
             return Err(AppError::InputCustody);
         }
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-        let st = fstat_fd(owned.as_raw_fd())?;
-        check_reg_stat(&st, true, true)?;
-        if unsafe { libc::flock(owned.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(AppError::AtomicPublishFailed);
+        let self_st = fstat_fd(self.fd.as_raw_fd())?;
+        let dir_st = fstat_fd(owned.as_raw_fd())?;
+        check_dir_stat(&dir_st, false, true, true)?;
+        if dir_st.st_dev != self_st.st_dev || dir_st.st_ino != self_st.st_ino {
+            return Err(AppError::InputCustody);
+        }
+        flock_retry(owned.as_raw_fd(), op, fail_err)?;
+        let guard = DirFlockGuard(owned);
+        let post_st = fstat_fd(guard.0.as_raw_fd())?;
+        check_dir_stat(&post_st, false, true, true)?;
+        if post_st.st_nlink == 0
+            || post_st.st_dev != self_st.st_dev
+            || post_st.st_ino != self_st.st_ino
+        {
+            return Err(AppError::InputCustody);
+        }
+        Ok(guard)
+    }
+
+    #[allow(unsafe_code)]
+    fn create_lock_file_exclusive_locked(&self, comp: &CStr) -> Result<OwnedFd, AppError> {
+        let pid = std::process::id();
+        let mut owned_tmp: Option<(OwnedFd, CString)> = None;
+        for _ in 0..64 {
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp_name = format!(".store.lock.init.{pid}.{seq}");
+            let tmp_comp = validate_single_component(&tmp_name)?;
+            let flags =
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            let fd = unsafe {
+                libc::openat(
+                    self.fd.as_raw_fd(),
+                    tmp_comp.as_ptr(),
+                    flags,
+                    mode_to_openat_arg(0o600),
+                )
+            };
+            if fd >= 0 {
+                owned_tmp = Some((unsafe { OwnedFd::from_raw_fd(fd) }, tmp_comp));
+                break;
+            }
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EEXIST) {
+                continue;
+            }
+            return Err(AppError::InputCustody);
+        }
+        let Some((owned, tmp_comp)) = owned_tmp else {
+            return Err(AppError::InputCustody);
+        };
+        let publish_res = (|| -> Result<(), AppError> {
+            if unsafe { libc::fchmod(owned.as_raw_fd(), 0o600) } != 0 {
+                return Err(AppError::AtomicPublishFailed);
+            }
+            let st = fstat_fd(owned.as_raw_fd())?;
+            check_reg_stat(&st, true, true)?;
+            // Acquire LOCK_EX BEFORE exposing the lockfile at `comp` so no concurrent
+            // caller can ever observe or race to lock an unlocked bootstrap/recovery lockfile.
+            flock_retry(
+                owned.as_raw_fd(),
+                libc::LOCK_EX,
+                AppError::AtomicPublishFailed,
+            )?;
+            if fstatat_nofollow_opt(self.fd.as_raw_fd(), comp)?.is_some() {
+                return Err(AppError::InputCustody);
+            }
+            renameat_checked(self.fd.as_raw_fd(), &tmp_comp, comp)?;
+            self.sync_dir()
+        })();
+        if let Err(err) = publish_res {
+            let _ = unlinkat_raw(self.fd.as_raw_fd(), &tmp_comp, 0, true);
+            return Err(err);
         }
         Ok(owned)
     }
 
+    /// Acquire an exclusive store lock on `lock_name` for explicit owner recovery
+    /// (`reconcile_store`), holding BOTH `LOCK_EX` on the store directory fd and
+    /// `LOCK_EX` on `lock_name` in strict `dir_fd -> lock_name` order for the
+    /// entire transaction lifetime.
     #[allow(unsafe_code)]
-    pub fn lock_shared_required(&self, lock_name: &str) -> Result<OwnedFd, AppError> {
+    pub fn lock_exclusive(&self, lock_name: &str) -> Result<StoreLockGuard, AppError> {
         let comp = validate_single_component(lock_name)?;
+        let dir_lock = self.open_and_lock_dir(libc::LOCK_EX, AppError::AtomicPublishFailed)?;
+        for _ in 0..16 {
+            let open_flags = libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            let fd = unsafe { libc::openat(self.fd.as_raw_fd(), comp.as_ptr(), open_flags) };
+            let owned = if fd >= 0 {
+                let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+                let st = fstat_fd(owned.as_raw_fd())?;
+                check_reg_stat(&st, true, true)?;
+                flock_retry(
+                    owned.as_raw_fd(),
+                    libc::LOCK_EX,
+                    AppError::AtomicPublishFailed,
+                )?;
+                owned
+            } else if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+                self.create_lock_file_exclusive_locked(&comp)?
+            } else {
+                return Err(AppError::InputCustody);
+            };
+            if self.verify_locked_inode(&comp, owned.as_raw_fd())? {
+                return Ok(StoreLockGuard {
+                    _file_lock: owned,
+                    _dir_lock: dir_lock,
+                });
+            }
+        }
+        Err(AppError::InputCustody)
+    }
+
+    /// Acquire an exclusive lock on an existing `lock_name` without creating it,
+    /// retaining `LOCK_SH` on the store directory fd (blocking concurrent recovery
+    /// and bootstrap for the entire transaction lifetime) and `LOCK_EX` on
+    /// `lock_name`, revalidating device/inode/nlink identity AFTER blocking on `flock`.
+    pub fn lock_exclusive_required(&self, lock_name: &str) -> Result<StoreLockGuard, AppError> {
+        self.lock_exclusive_required_with_hook(lock_name, || {})
+    }
+
+    #[doc(hidden)]
+    #[allow(unsafe_code)]
+    pub fn lock_exclusive_required_with_hook<H>(
+        &self,
+        lock_name: &str,
+        before_file_flock: H,
+    ) -> Result<StoreLockGuard, AppError>
+    where
+        H: FnOnce(),
+    {
+        let comp = validate_single_component(lock_name)?;
+        let dir_lock = self.open_and_lock_dir(libc::LOCK_SH, AppError::AtomicPublishFailed)?;
+        let flags = libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = unsafe { libc::openat(self.fd.as_raw_fd(), comp.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(AppError::InputCustody);
+        }
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        let st = fstat_fd(owned.as_raw_fd())?;
+        check_reg_stat(&st, true, true)?;
+        before_file_flock();
+        flock_retry(
+            owned.as_raw_fd(),
+            libc::LOCK_EX,
+            AppError::AtomicPublishFailed,
+        )?;
+        if !self.verify_locked_inode(&comp, owned.as_raw_fd())? {
+            return Err(AppError::InputCustody);
+        }
+        Ok(StoreLockGuard {
+            _file_lock: owned,
+            _dir_lock: dir_lock,
+        })
+    }
+
+    /// Acquire a transaction-lifetime lock on `lock_name` for `compile_store`:
+    /// fast-path retains `LOCK_SH` on `dir_fd` + `LOCK_EX` on an existing live
+    /// lockfile; if absent, releases `LOCK_SH` and acquires `LOCK_EX` on `dir_fd`
+    /// (retained for the entire bootstrap transaction) to serialize bootstrap
+    /// classification and atomic stage-lock-rename creation against all other
+    /// writers, readers, and owner recovery.
+    pub fn lock_exclusive_bootstrap_or_existing<F>(
+        &self,
+        lock_name: &str,
+        can_bootstrap: F,
+    ) -> Result<StoreLockGuard, AppError>
+    where
+        F: Fn() -> Result<bool, AppError>,
+    {
+        self.lock_exclusive_bootstrap_or_existing_with_hook(lock_name, can_bootstrap, || {})
+    }
+
+    #[doc(hidden)]
+    #[allow(unsafe_code)]
+    pub fn lock_exclusive_bootstrap_or_existing_with_hook<F, H>(
+        &self,
+        lock_name: &str,
+        can_bootstrap: F,
+        before_file_flock: H,
+    ) -> Result<StoreLockGuard, AppError>
+    where
+        F: Fn() -> Result<bool, AppError>,
+        H: FnOnce(),
+    {
+        let comp = validate_single_component(lock_name)?;
+        let mut hook = Some(before_file_flock);
+
+        // Fast path: retain shared directory guard (`LOCK_SH`) while locking existing `.store.lock`.
+        {
+            let dir_sh = self.open_and_lock_dir(libc::LOCK_SH, AppError::AtomicPublishFailed)?;
+            let flags = libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            let fd = unsafe { libc::openat(self.fd.as_raw_fd(), comp.as_ptr(), flags) };
+            if fd >= 0 {
+                let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+                let st = fstat_fd(owned.as_raw_fd())?;
+                check_reg_stat(&st, true, true)?;
+                if let Some(cb) = hook.take() {
+                    cb();
+                }
+                flock_retry(
+                    owned.as_raw_fd(),
+                    libc::LOCK_EX,
+                    AppError::AtomicPublishFailed,
+                )?;
+                if !self.verify_locked_inode(&comp, owned.as_raw_fd())? {
+                    return Err(AppError::InputCustody);
+                }
+                return Ok(StoreLockGuard {
+                    _file_lock: owned,
+                    _dir_lock: dir_sh,
+                });
+            }
+            if std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
+                return Err(AppError::InputCustody);
+            }
+            // Drop `dir_sh` BEFORE acquiring `LOCK_EX` on `dir_fd` (zero in-place upgrade).
+        }
+
+        // Slow path: acquire exclusive directory guard (`LOCK_EX`) and retain it for the
+        // entire bootstrap/transition transaction.
+        let dir_ex = self.open_and_lock_dir(libc::LOCK_EX, AppError::AtomicPublishFailed)?;
+        let flags = libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = unsafe { libc::openat(self.fd.as_raw_fd(), comp.as_ptr(), flags) };
+        if fd >= 0 {
+            let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+            let st = fstat_fd(owned.as_raw_fd())?;
+            check_reg_stat(&st, true, true)?;
+            if let Some(cb) = hook.take() {
+                cb();
+            }
+            flock_retry(
+                owned.as_raw_fd(),
+                libc::LOCK_EX,
+                AppError::AtomicPublishFailed,
+            )?;
+            if !self.verify_locked_inode(&comp, owned.as_raw_fd())? {
+                return Err(AppError::InputCustody);
+            }
+            return Ok(StoreLockGuard {
+                _file_lock: owned,
+                _dir_lock: dir_ex,
+            });
+        }
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
+            return Err(AppError::InputCustody);
+        }
+        if !can_bootstrap()? {
+            return Err(AppError::InputCustody);
+        }
+        let owned = self.create_lock_file_exclusive_locked(&comp)?;
+        if !self.verify_locked_inode(&comp, owned.as_raw_fd())? {
+            return Err(AppError::InputCustody);
+        }
+        Ok(StoreLockGuard {
+            _file_lock: owned,
+            _dir_lock: dir_ex,
+        })
+    }
+
+    #[allow(unsafe_code)]
+    pub fn lock_shared_required(&self, lock_name: &str) -> Result<StoreLockGuard, AppError> {
+        let comp = validate_single_component(lock_name)?;
+        let dir_lock = self.open_and_lock_dir(libc::LOCK_SH, AppError::InputCustody)?;
         let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
         let fd = unsafe { libc::openat(self.fd.as_raw_fd(), comp.as_ptr(), flags) };
         if fd < 0 {
@@ -425,9 +731,55 @@ impl DirHandle {
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
         let st = fstat_fd(owned.as_raw_fd())?;
         check_reg_stat(&st, true, true)?;
-        if unsafe { libc::flock(owned.as_raw_fd(), libc::LOCK_SH) } != 0 {
+        flock_retry(owned.as_raw_fd(), libc::LOCK_SH, AppError::InputCustody)?;
+        if !self.verify_locked_inode(&comp, owned.as_raw_fd())? {
             return Err(AppError::InputCustody);
         }
+        Ok(StoreLockGuard {
+            _file_lock: owned,
+            _dir_lock: dir_lock,
+        })
+    }
+
+    #[doc(hidden)]
+    #[allow(unsafe_code)]
+    pub fn try_lock_dir_exclusive_nb(&self) -> Result<bool, AppError> {
+        let fd = unsafe {
+            libc::openat(
+                self.fd.as_raw_fd(),
+                c".".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(AppError::InputCustody);
+        }
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        if unsafe { libc::flock(owned.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            let _ = unsafe { libc::flock(owned.as_raw_fd(), libc::LOCK_UN) };
+            return Ok(true);
+        }
+        if std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK) {
+            return Ok(false);
+        }
+        Err(AppError::InputCustody)
+    }
+
+    #[doc(hidden)]
+    #[allow(unsafe_code)]
+    pub fn lock_file_only_for_test(&self, lock_name: &str) -> Result<OwnedFd, AppError> {
+        let comp = validate_single_component(lock_name)?;
+        let flags = libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = unsafe { libc::openat(self.fd.as_raw_fd(), comp.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(AppError::InputCustody);
+        }
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        flock_retry(
+            owned.as_raw_fd(),
+            libc::LOCK_EX,
+            AppError::AtomicPublishFailed,
+        )?;
         Ok(owned)
     }
 

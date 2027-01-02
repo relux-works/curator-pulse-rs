@@ -28,6 +28,10 @@ private def requiredTheorems : List Name :=
   , ``PulseCore.Proofs.projected_label_safe
   , ``PulseCore.Proofs.projection_bounded
   , ``PulseCore.Proofs.local_route_refines_full_route
+  , ``PulseCore.Proofs.landlord_total_accountability
+  , ``PulseCore.Proofs.landlord_inheritance_and_noninterference
+  , ``PulseCore.Proofs.contact_ascii_safe
+  , ``PulseCore.Proofs.projection_with_landlord_bounded
   ]
 
 #eval show MetaM Unit from do

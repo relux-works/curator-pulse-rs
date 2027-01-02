@@ -1,6 +1,7 @@
 import PulseCore.Refinement
+import PulseCore.LandlordProofs
 
-open Aeneas Aeneas.Std Result pulse_core PulseCore PulseCore.Refinement
+open Aeneas Aeneas.Std Result pulse_core PulseCore PulseCore.Refinement PulseCore.LandlordProofs
 
 set_option maxHeartbeats 1000000
 set_option maxRecDepth 2048
@@ -2387,5 +2388,137 @@ theorem local_route_refines_full_route (g : types.PolicyGraph) (c t : Std.U8)
       change bitAt ((effectiveObserveRaw g c &&& arrGet g.message_grants c.val) &&& ~~~bitOfMask c.val) _ = true
       simp [bitAt_and, bitAt_not, bitAt_bitOfMask, ho, hmsgBit, hgw64, hgw.2.1]
     · exact Or.inr (Or.inl htgw)
+
+/-- `CP-SUP-005`: Operational model equality, biconditional total landlord accountability,
+precedence-aware exact error refusals (`PolicyCorrupt`, `LandlordUnknown`, `LandlordMissing`),
+and concrete positive acceptance witnesses (`landlord.validate_landlords`). -/
+theorem landlord_total_accountability (g : types.PolicyGraph) (lc : Std.U8)
+    (dl : Array Std.U8 64#usize) :
+    landlord.validate_landlords g lc dl = liftResult id (validateLandlordsSpec g lc dl) ∧
+    (landlord.validate_landlords g lc dl = ok (.Ok ()) ↔ LandlordsValid g lc dl) ∧
+    (supervision.validate_policy g = ok (.Ok ()) → lc.val > 64 →
+      landlord.validate_landlords g lc dl = ok (.Err .PolicyCorrupt)) ∧
+    (supervision.validate_policy g = ok (.Ok ()) → lc.val ≤ 64 →
+      ∀ target : Nat, target < g.seat_count.val →
+        (∀ k, k < target → arrGet dl k = types.NO_LANDLORD ∨ (arrGet dl k).val < lc.val) →
+        arrGet dl target ≠ types.NO_LANDLORD → (arrGet dl target).val ≥ lc.val →
+        landlord.validate_landlords g lc dl = ok (.Err .LandlordUnknown)) ∧
+    (supervision.validate_policy g = ok (.Ok ()) → lc.val ≤ 64 →
+      (∀ k, k < g.seat_count.val →
+        arrGet dl k = types.NO_LANDLORD ∨ (arrGet dl k).val < lc.val) →
+      ∀ target : Nat, g.seat_count.val ≤ target → target < 64 →
+        (∀ k, g.seat_count.val ≤ k → k < target → arrGet dl k = types.NO_LANDLORD) →
+        arrGet dl target ≠ types.NO_LANDLORD →
+        landlord.validate_landlords g lc dl = ok (.Err .PolicyCorrupt)) ∧
+    (supervision.validate_policy g = ok (.Ok ()) → lc.val ≤ 64 →
+      (∀ k, k < g.seat_count.val →
+        arrGet dl k = types.NO_LANDLORD ∨ (arrGet dl k).val < lc.val) →
+      (∀ k, g.seat_count.val ≤ k → k < 64 → arrGet dl k = types.NO_LANDLORD) →
+      ∀ target : Std.U8, ActiveSeat g target.val →
+        (∀ k : Std.U8, k.val < target.val → ActiveSeat g k.val →
+          ∃ r, landlord.resolve_effective_landlord g lc dl k = ok (.Ok r)) →
+        landlord.resolve_effective_landlord g lc dl target = ok (.Err .LandlordMissing) →
+        landlord.validate_landlords g lc dl = ok (.Err .LandlordMissing)) ∧
+    (supervision.validate_policy g = ok (.Ok ()) → lc.val ≤ 64 →
+      (∀ k, k < g.seat_count.val →
+        arrGet dl k = types.NO_LANDLORD ∨ (arrGet dl k).val < lc.val) →
+      (∀ k, g.seat_count.val ≤ k → k < 64 → arrGet dl k = types.NO_LANDLORD) →
+      ∀ s : Std.U8, ActiveSeat g s.val → bitAt g.is_guest s.val = true →
+        arrGet dl s.val = types.NO_LANDLORD →
+        (∀ k : Std.U8, k.val < s.val → ActiveSeat g k.val →
+          ∃ r, landlord.resolve_effective_landlord g lc dl k = ok (.Ok r)) →
+        landlord.validate_landlords g lc dl = ok (.Err .LandlordMissing)) ∧
+    (∀ s : Std.U8, ActiveSeat g s.val → bitAt g.is_guest s.val = true →
+      arrGet dl s.val = types.NO_LANDLORD →
+      landlord.validate_landlords g lc dl ≠ ok (.Ok ())) ∧
+    landlord.validate_landlords witnessSingleRootGraph 1#u8 witnessSingleRootDL = ok (.Ok ()) ∧
+    landlord.validate_landlords witnessInheritGraph 1#u8 witnessSingleRootDL = ok (.Ok ()) ∧
+    landlord.resolve_effective_landlord witnessInheritGraph 1#u8 witnessSingleRootDL 1#u8 =
+      ok (.Ok { landlord := 0#u8, source_seat := 0#u8, inherited := true }) ∧
+    landlord.validate_landlords witnessGuestGraph 2#u8 witnessGuestDL = ok (.Ok ()) :=
+  PulseCore.LandlordProofs.landlord_total_accountability g lc dl
+
+/-- `CP-SUP-006`: Hierarchical landlord inheritance, guest isolation, and relevant-set
+result-mapping equivariance (`landlord.resolve_effective_landlord`). -/
+theorem landlord_inheritance_and_noninterference (g : types.PolicyGraph) (lc : Std.U8)
+    (dl : Array Std.U8 64#usize) (s : Std.U8)
+    (hpol : supervision.validate_policy g = ok (.Ok ()))
+    (hlc : lc.val ≤ 64)
+    (hact : ActiveSeat g s.val) :
+    landlord.resolve_effective_landlord g lc dl s =
+      liftResult id (resolveWithFuel g lc dl s g.seat_count.val s) ∧
+    (∀ fuel, g.seat_count.val ≤ fuel →
+      resolveWithFuel g lc dl s fuel s = resolveWithFuel g lc dl s g.seat_count.val s) ∧
+    (arrGet dl s.val ≠ types.NO_LANDLORD →
+      if arrGet dl s.val < lc then
+        landlord.resolve_effective_landlord g lc dl s =
+          ok (.Ok { landlord := arrGet dl s.val, source_seat := s, inherited := false })
+      else
+        landlord.resolve_effective_landlord g lc dl s = ok (.Err .LandlordUnknown)) ∧
+    (bitAt g.is_guest s.val = true → arrGet dl s.val = types.NO_LANDLORD →
+      landlord.resolve_effective_landlord g lc dl s = ok (.Err .LandlordMissing)) ∧
+    (bitAt g.is_guest s.val = false → arrGet dl s.val = types.NO_LANDLORD →
+      arrGet g.supervisors s.val = types.NO_SEAT →
+      landlord.resolve_effective_landlord g lc dl s = ok (.Err .LandlordMissing)) ∧
+    (bitAt g.is_guest s.val = false → arrGet dl s.val = types.NO_LANDLORD →
+      arrGet g.supervisors s.val ≠ types.NO_SEAT →
+      let sup := arrGet g.supervisors s.val
+      (∀ r, landlord.resolve_effective_landlord g lc dl sup = ok (.Ok r) →
+        landlord.resolve_effective_landlord g lc dl s =
+          ok (.Ok { landlord := r.landlord, source_seat := r.source_seat, inherited := true })) ∧
+      (∀ e, landlord.resolve_effective_landlord g lc dl sup = ok (.Err e) →
+        landlord.resolve_effective_landlord g lc dl s = ok (.Err e))) ∧
+    (∀ (g2 : types.PolicyGraph) (lc2 : Std.U8) (dl2 : Array Std.U8 64#usize) (φ σ : Std.U8 → Std.U8),
+      LandlordChainEquiv g g2 lc lc2 dl dl2 s φ σ →
+      landlord.resolve_effective_landlord g2 lc2 dl2 (φ s) =
+        mapResolutionResult φ σ (landlord.resolve_effective_landlord g lc dl s)) :=
+  PulseCore.LandlordProofs.landlord_inheritance_and_noninterference g lc dl s hpol hlc hact
+
+/-- `CP-RTE-007`: Total biconditional safe contact ASCII validation (`render.validate_contact_ascii`). -/
+theorem contact_ascii_safe (contact : types.ContactBuf) :
+    (render.validate_contact_ascii contact = ok (.Ok ()) ↔ ContactValid contact) ∧
+    (¬ ContactValid contact → render.validate_contact_ascii contact = ok (.Err .ContactInvalid)) ∧
+    (render.validate_contact_ascii contact = ok (.Ok ()) →
+      ∀ i, i < contact.len.val →
+        let b := (arrGet contact.bytes i).val
+        32 ≤ b ∧ b ≤ 126 ∧ b ≠ 40 ∧ b ≠ 41 ∧ b ≠ 39 ∧ b ≠ 34 ∧
+          b ≠ 96 ∧ b ≠ 44 ∧ b ≠ 92 ∧ b < 128) :=
+  PulseCore.LandlordProofs.contact_ascii_safe contact
+
+/-- `CP-RTE-008`: Exact bounded fixed-template guide rendering with `Landlord` line
+(`render.render_guide_block_with_landlord`). -/
+theorem projection_with_landlord_bounded (view : types.ProjectedView)
+    (callerLabel escalationLabel : types.LabelBuf)
+    (peerLabels : Array types.LabelBuf 6#usize)
+    (landlordId : types.LabelBuf) (primaryContact : types.ContactBuf) :
+    render.render_guide_block_with_landlord view callerLabel escalationLabel peerLabels
+        landlordId primaryContact =
+      liftResult id
+        (renderGuideWithLandlordSpec view callerLabel escalationLabel peerLabels
+          landlordId primaryContact) ∧
+    (∀ e, validateRenderInputsSpec view callerLabel escalationLabel peerLabels = .error e →
+      render.render_guide_block_with_landlord view callerLabel escalationLabel peerLabels
+        landlordId primaryContact = ok (.Err e)) ∧
+    (∀ hasEsc, validateRenderInputsSpec view callerLabel escalationLabel peerLabels = .ok hasEsc →
+      ¬ LabelValid landlordId →
+      render.render_guide_block_with_landlord view callerLabel escalationLabel peerLabels
+        landlordId primaryContact = ok (.Err .LabelInvalid)) ∧
+    (∀ hasEsc, validateRenderInputsSpec view callerLabel escalationLabel peerLabels = .ok hasEsc →
+      LabelValid landlordId → ¬ ContactValid primaryContact →
+      render.render_guide_block_with_landlord view callerLabel escalationLabel peerLabels
+        landlordId primaryContact = ok (.Err .ContactInvalid)) ∧
+    (∀ hasEsc, validateRenderInputsSpec view callerLabel escalationLabel peerLabels = .ok hasEsc →
+      LabelValid landlordId → ContactValid primaryContact →
+      ∃ out, render.render_guide_block_with_landlord view callerLabel escalationLabel peerLabels
+          landlordId primaryContact = ok (.Ok out) ∧
+        out.len.val ≤ 798 ∧ out.len.val ≤ 1024 ∧
+        out.peer_count = view.guide_peer_count ∧ out.peer_count.val ≤ 6 ∧
+        out.buf.val.take out.len.val =
+          guideWithLandlordTemplateBytes view callerLabel escalationLabel peerLabels
+            landlordId primaryContact ∧
+        (view.caller_is_guest = true → out.len.val ≤ 384 ∧ out.peer_count = 0#u8) ∧
+        (∀ b ∈ out.buf.val.take out.len.val, (32 ≤ b.val ∧ b.val ≤ 126) ∨ b.val = 10)) :=
+  PulseCore.LandlordProofs.projection_with_landlord_bounded view callerLabel escalationLabel
+    peerLabels landlordId primaryContact
 
 end PulseCore.Proofs

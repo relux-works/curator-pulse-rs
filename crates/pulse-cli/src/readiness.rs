@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use crate::custody::{connect_unix_nonblocking, poll_fd_ready, verify_socket_path_custody};
 use crate::schema::{
     DirectoryView, MAX_READINESS_FRAME_BYTES, MAX_READINESS_TARGETS, PROTOCOL_READINESS_PROBE,
-    Readiness, ReadinessProbeRequest, ReadinessProbeResponse, label_from_str,
+    Readiness, ReadinessProbeRequest, ReadinessProbeResponse, from_json_slice_strict,
+    label_from_str,
 };
 
 pub const READINESS_DEADLINE: Duration = Duration::from_millis(25);
@@ -131,7 +132,7 @@ pub fn probe_readiness_with_budget(
         return result;
     }
 
-    let Ok(parsed) = serde_json::from_slice::<ReadinessProbeResponse>(&resp_buf) else {
+    let Ok(parsed) = from_json_slice_strict::<ReadinessProbeResponse>(&resp_buf) else {
         return result;
     };
     if parsed.protocol != PROTOCOL_READINESS_PROBE || Instant::now() > hard_deadline {

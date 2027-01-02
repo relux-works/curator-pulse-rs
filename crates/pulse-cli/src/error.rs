@@ -9,6 +9,9 @@ pub enum AppError {
     InputTooLarge,
     TopologyInvalid,
     PolicyInvalid,
+    LandlordMissing,
+    LandlordUnknown,
+    LandlordInvalid,
     DuplicateSeat,
     DuplicateGrant,
     UnknownSeatRef,
@@ -44,6 +47,9 @@ impl AppError {
             Self::InputTooLarge => "input_too_large",
             Self::TopologyInvalid => "topology_invalid",
             Self::PolicyInvalid => "policy_invalid",
+            Self::LandlordMissing => "landlord_missing",
+            Self::LandlordUnknown => "landlord_unknown",
+            Self::LandlordInvalid => "landlord_invalid",
             Self::DuplicateSeat => "duplicate_seat",
             Self::DuplicateGrant => "duplicate_grant",
             Self::UnknownSeatRef => "unknown_seat_ref",
@@ -105,6 +111,9 @@ impl From<CoreError> for AppError {
             CoreError::RouteDenied => Self::RouteDenied,
             CoreError::LabelInvalid => Self::LabelInvalid,
             CoreError::RenderBudgetExceeded => Self::RenderBudgetExceeded,
+            CoreError::LandlordMissing => Self::LandlordMissing,
+            CoreError::LandlordUnknown => Self::LandlordUnknown,
+            CoreError::ContactInvalid => Self::LandlordInvalid,
         }
     }
 }

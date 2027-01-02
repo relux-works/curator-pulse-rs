@@ -3,8 +3,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pulse_core::{
-    LabelBuf, MAX_GUIDE_BYTES, MAX_GUIDE_PEERS, MAX_LABEL_BYTES, MAX_SEATS, NO_SEAT, PolicyGraph,
-    ProjectedView,
+    ContactBuf, LabelBuf, LandlordResolution, MAX_GUIDE_BYTES, MAX_GUIDE_PEERS, MAX_LABEL_BYTES,
+    MAX_SEATS, NO_LANDLORD, NO_SEAT, PolicyGraph, ProjectedView,
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,16 +15,21 @@ use crate::error::AppError;
 use crate::peercred::VerifiedPeerUid;
 use crate::schema::{
     CallerSummary, ChannelEndpoint, ChannelKind, DeliveryAuthDecision, DeliveryRefusalCode,
-    DirectoryRevoked, DirectoryView, DirectoryViewV1, ExecutionClass, GatewayView, GenerationMeta,
-    LocalRouteOutput, MAX_CHANNELS_PER_SEAT, MAX_COMPILE_REVOCATIONS_BYTES, MAX_DOMAINS_PER_SEAT,
-    MAX_POLICY_FILE_BYTES, MAX_TOOLS_PER_SEAT, MetaSeatRecord, PeerEntry, PrincipalBinding,
-    PulsePolicy,
-    ROUTE_MODE_GATEWAY_ONLY, Readiness, ReinstatementEntry, RevocationLedger,
-    SCHEMA_DELIVERY_AUTH, SCHEMA_DIRECTORY_REVOKED, SCHEMA_DIRECTORY_VIEW_V1,
-    SCHEMA_DIRECTORY_VIEW_V2, SCHEMA_GENERATION_META, SCHEMA_PULSE_POLICY, SCHEMA_REVOCATIONS,
-    SCHEMA_STORE_CURRENT, SCHEMA_TOPOLOGY_EXPORT, SeatClass, SimulateRouteOutput, StoreCurrent,
-    TopologyExport, WireRouteMode, label_from_str, validate_channel_list_order_unique,
-    validate_gateway_channel_endpoint, validate_seat_channel_endpoint,
+    DirectoryRevoked, DirectoryView, DirectoryViewV1, DirectoryViewV2, DirectoryViewV3,
+    ExecutionClass, GatewayView, GenerationMeta, LandlordCardInput, LandlordChannel,
+    LandlordQueryOutput, LandlordView, LocalRouteOutput, MAX_CHANNELS_PER_SEAT,
+    MAX_COMPILE_REVOCATIONS_BYTES, MAX_DOMAINS_PER_SEAT, MAX_LANDLORDS, MAX_LANDLORD_NAME_BYTES,
+    MAX_LANDLORD_ROLE_BYTES, MAX_POLICY_FILE_BYTES, MAX_TOOLS_PER_SEAT, MetaSeatRecord, PeerEntry,
+    PrincipalBinding, PulsePolicy, ROUTE_MODE_GATEWAY_ONLY, Readiness, ReinstatementEntry,
+    RevocationLedger, SCHEMA_DELIVERY_AUTH, SCHEMA_DIRECTORY_REVOKED, SCHEMA_DIRECTORY_VIEW_V1,
+    SCHEMA_DIRECTORY_VIEW_V2, SCHEMA_DIRECTORY_VIEW_V3, SCHEMA_GENERATION_META,
+    SCHEMA_PULSE_POLICY, SCHEMA_REVOCATIONS, SCHEMA_STORE_CURRENT, SCHEMA_TOPOLOGY_EXPORT,
+    SeatClass, SimulateRouteOutput, StoreCurrent, TopologyExport, WireRouteMode, contact_from_str,
+    from_json_slice_strict, label_from_str, normalize_gateway_channels,
+    normalize_landlord_channels, normalize_seat_channels, validate_channel_list_order_unique,
+    validate_gateway_channel_endpoint, validate_landlord_display_text,
+    validate_seat_channel_endpoint, validate_wire_gateway_channels_v3, validate_wire_landlord_view,
+    validate_wire_seat_channels_v3,
 };
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -139,6 +144,103 @@ fn render_guide_string(
     Ok(text.to_string())
 }
 
+fn render_guide_string_with_landlord(
+    proj: &ProjectedView,
+    caller_label: &LabelBuf,
+    escalation_label: &LabelBuf,
+    peer_labels: &[LabelBuf; MAX_GUIDE_PEERS],
+    landlord_label: &LabelBuf,
+    primary_contact: &ContactBuf,
+) -> Result<String, AppError> {
+    let rendered = pulse_core::render::render_guide_block_with_landlord(
+        proj,
+        caller_label,
+        escalation_label,
+        peer_labels,
+        landlord_label,
+        primary_contact,
+    )
+    .map_err(AppError::from)?;
+    let len = usize::from(rendered.len);
+    if len > MAX_GUIDE_BYTES {
+        return Err(AppError::RenderBudgetExceeded);
+    }
+    let text = std::str::from_utf8(&rendered.buf[..len]).map_err(|_| AppError::ViewInvalid)?;
+    Ok(text.to_string())
+}
+
+struct CompiledLandlord {
+    id: String,
+    id_label: LabelBuf,
+    display_name: String,
+    role: Option<String>,
+    cooperative_shared: bool,
+    preferred_channel: LandlordChannel,
+    primary_contact_buf: ContactBuf,
+    channels: Vec<LandlordChannel>,
+}
+
+fn landlord_text_fields_lower(card: &CompiledLandlord) -> Vec<String> {
+    let mut fields = Vec::with_capacity(3 + card.channels.len());
+    fields.push(card.id.to_ascii_lowercase());
+    fields.push(card.display_name.to_ascii_lowercase());
+    if let Some(role) = &card.role {
+        fields.push(role.to_ascii_lowercase());
+    }
+    for ch in &card.channels {
+        fields.push(ch.target.to_ascii_lowercase());
+    }
+    fields
+}
+
+fn build_landlord_view(
+    card: &CompiledLandlord,
+    inherited: bool,
+    source_seat: Option<String>,
+) -> LandlordView {
+    LandlordView {
+        id: card.id.clone(),
+        display_name: card.display_name.clone(),
+        role: card.role.clone(),
+        preferred_channel: card.preferred_channel.clone(),
+        channels: card.channels.clone(),
+        inherited,
+        source_seat,
+    }
+}
+
+fn landlord_cards_equal(a: &LandlordView, b: &LandlordView) -> bool {
+    a.id == b.id
+        && a.display_name == b.display_name
+        && a.role == b.role
+        && a.preferred_channel == b.preferred_channel
+        && a.channels == b.channels
+}
+
+fn record_landlord_card<'a>(
+    seen: &mut BTreeMap<&'a str, &'a LandlordView>,
+    lv: &'a LandlordView,
+) -> Result<(), AppError> {
+    if let Some(prev) = seen.insert(lv.id.as_str(), lv)
+        && !landlord_cards_equal(prev, lv)
+    {
+        return Err(AppError::ViewInvalid);
+    }
+    Ok(())
+}
+
+/// Contextual TOML parser for `pulse-policy/v1`: validates `[landlords]` before
+/// full policy deserialization so any malformed landlord definition or unknown
+/// contact kind returns deterministic `AppError::LandlordInvalid`.
+pub fn parse_policy_toml(policy_str: &str) -> Result<PulsePolicy, AppError> {
+    let raw: toml::Value = toml::from_str(policy_str).map_err(|_| AppError::PolicyInvalid)?;
+    if let Some(lv) = raw.get("landlords") {
+        let _landlords: BTreeMap<String, LandlordCardInput> =
+            lv.clone().try_into().map_err(|_| AppError::LandlordInvalid)?;
+    }
+    toml::from_str(policy_str).map_err(|_| AppError::PolicyInvalid)
+}
+
 fn normalize_attr_map(
     raw: &BTreeMap<String, Vec<String>>,
     seat_index: &BTreeMap<String, u8>,
@@ -164,7 +266,8 @@ fn normalize_attr_map(
 }
 
 /// Pure in-memory compiler turning `topology-export/v1` + `pulse-policy/v1` into
-/// a verified `PolicyGraph` and canonical per-seat `directory-view/v2` projections.
+/// a verified `PolicyGraph`, validated landlord accountability table, and canonical
+/// per-seat `directory-view/v3` projections.
 pub fn build_compiled_policy(
     topology: &TopologyExport,
     policy: &PulsePolicy,
@@ -259,50 +362,80 @@ pub fn build_compiled_policy(
     let domains_map = normalize_attr_map(&policy.domains, &seat_index, MAX_DOMAINS_PER_SEAT)?;
     let tools_map = normalize_attr_map(&policy.tools, &seat_index, MAX_TOOLS_PER_SEAT)?;
 
+    // Validate `[landlords.<id>]` (`<= 64` entries).
+    if policy.landlords.len() > MAX_LANDLORDS {
+        return Err(AppError::LandlordInvalid);
+    }
+    let mut landlord_index: BTreeMap<String, u8> = BTreeMap::new();
+    let mut landlord_cards: Vec<CompiledLandlord> = Vec::with_capacity(policy.landlords.len());
+    for (landlord_id, card) in &policy.landlords {
+        let id_label = label_from_str(landlord_id).map_err(|_| AppError::LandlordInvalid)?;
+        validate_landlord_display_text(&card.display_name, MAX_LANDLORD_NAME_BYTES)?;
+        if let Some(role) = &card.role {
+            validate_landlord_display_text(role, MAX_LANDLORD_ROLE_BYTES)?;
+        }
+        let (channels, preferred_channel) = normalize_landlord_channels(&card.channels)?;
+        let primary_contact_buf = contact_from_str(&preferred_channel.target)?;
+        let idx_u8 = u8::try_from(landlord_cards.len()).map_err(|_| AppError::LandlordInvalid)?;
+        landlord_index.insert(landlord_id.clone(), idx_u8);
+        landlord_cards.push(CompiledLandlord {
+            id: landlord_id.clone(),
+            id_label,
+            display_name: card.display_name.clone(),
+            role: card.role.clone(),
+            cooperative_shared: card.cooperative_shared,
+            preferred_channel,
+            primary_contact_buf,
+            channels,
+        });
+    }
+    let landlord_count =
+        u8::try_from(landlord_cards.len()).map_err(|_| AppError::LandlordInvalid)?;
+
+    // Validate `[seat_landlords]` direct assignments.
+    let mut direct_landlords = [NO_LANDLORD; MAX_SEATS];
+    for (seat_id, landlord_id) in &policy.seat_landlords {
+        let _ = label_from_str(seat_id)?;
+        let Some(&s_idx) = seat_index.get(seat_id) else {
+            return Err(AppError::UnknownSeatRef);
+        };
+        let _ = label_from_str(landlord_id)?;
+        let Some(&l_idx) = landlord_index.get(landlord_id) else {
+            return Err(AppError::LandlordUnknown);
+        };
+        direct_landlords[usize::from(s_idx)] = l_idx;
+    }
+
+    // Validate & normalize `[channels]` per seat.
     for (seat_id, endpoints) in &policy.channels {
         let _ = label_from_str(seat_id)?;
         if !seat_index.contains_key(seat_id) {
             return Err(AppError::UnknownSeatRef);
         }
-        validate_channel_list_order_unique(endpoints, 1, MAX_CHANNELS_PER_SEAT)?;
-        for ep in endpoints {
-            validate_seat_channel_endpoint(ep, seat_id)?;
-        }
+        let _ = normalize_seat_channels(endpoints, seat_id)?;
     }
-    let mut effective_channels: BTreeMap<String, Vec<ChannelEndpoint>> = BTreeMap::new();
+    let mut effective_channels: BTreeMap<String, (Vec<ChannelEndpoint>, ChannelEndpoint)> =
+        BTreeMap::new();
     for seat in &sorted_seats {
-        let endpoints = if let Some(configured) = policy.channels.get(&seat.id) {
-            configured.clone()
+        let normalized = if let Some(configured) = policy.channels.get(&seat.id) {
+            normalize_seat_channels(configured, &seat.id)?
         } else {
-            vec![ChannelEndpoint {
+            let default_ep = ChannelEndpoint {
                 kind: ChannelKind::CuratorHost,
                 target: seat.id.clone(),
-            }]
+                preferred: true,
+            };
+            (vec![default_ep.clone()], default_ep)
         };
-        effective_channels.insert(seat.id.clone(), endpoints);
+        effective_channels.insert(seat.id.clone(), normalized);
     }
 
-    let internal_seat_ids: Vec<&str> = sorted_seats
-        .iter()
-        .filter(|s| s.class != SeatClass::Guest)
-        .map(|s| s.id.as_str())
-        .collect();
-    let mut internal_matrix_endpoints: BTreeSet<String> = BTreeSet::new();
-    for seat in &sorted_seats {
-        if seat.class == SeatClass::Guest {
-            continue;
-        }
-        if let Some(chans) = effective_channels.get(&seat.id) {
-            for ep in chans {
-                if ep.kind == ChannelKind::Matrix {
-                    internal_matrix_endpoints.insert(ep.target.to_ascii_lowercase());
-                }
-            }
-        }
-    }
-
+    // Validate & normalize `[[gateways]]`.
     let mut gateway_target = [NO_SEAT; MAX_SEATS];
-    let mut guest_alias_map: BTreeMap<u8, (String, String, Vec<ChannelEndpoint>)> = BTreeMap::new();
+    let mut guest_alias_map: BTreeMap<
+        u8,
+        (String, String, Vec<ChannelEndpoint>, Option<ChannelEndpoint>),
+    > = BTreeMap::new();
     for gw in &policy.gateways {
         let _ = label_from_str(&gw.guest)?;
         let _ = label_from_str(&gw.gateway)?;
@@ -316,24 +449,16 @@ pub fn build_compiled_policy(
         let Some(&gw_idx) = seat_index.get(&gw.gateway) else {
             return Err(AppError::UnknownSeatRef);
         };
-        validate_channel_list_order_unique(&gw.channels, 0, MAX_CHANNELS_PER_SEAT)?;
-        for ep in &gw.channels {
-            validate_gateway_channel_endpoint(ep)?;
-            let target_lower = ep.target.to_ascii_lowercase();
-            if internal_seat_ids
-                .iter()
-                .any(|internal_id| target_lower.contains(internal_id))
-            {
-                return Err(AppError::PolicyInvalid);
-            }
-            if internal_matrix_endpoints.contains(&target_lower) {
-                return Err(AppError::PolicyInvalid);
-            }
-        }
+        let (gw_channels, gw_preferred) = normalize_gateway_channels(&gw.channels)?;
         if guest_alias_map
             .insert(
                 guest_idx,
-                (gw.alias.clone(), gw.gateway.clone(), gw.channels.clone()),
+                (
+                    gw.alias.clone(),
+                    gw.gateway.clone(),
+                    gw_channels,
+                    gw_preferred,
+                ),
             )
             .is_some()
         {
@@ -382,6 +507,19 @@ pub fn build_compiled_policy(
                     return Err(AppError::PolicyInvalid);
                 }
             }
+        }
+    }
+
+    // Active guest seats MUST carry an explicit `execution_class = "guest"` principal binding on v3.
+    for (idx, seat) in sorted_seats.iter().enumerate() {
+        let idx_u8 = u8::try_from(idx).map_err(|_| AppError::SeatCountOutOfBounds)?;
+        if seat.class == SeatClass::Guest
+            && !has_bit(revoked_mask, idx_u8)
+            && !seat_principal
+                .get(&seat.id)
+                .is_some_and(|b| b.execution_class == ExecutionClass::Guest)
+        {
+            return Err(AppError::PolicyInvalid);
         }
     }
 
@@ -463,6 +601,243 @@ pub fn build_compiled_policy(
     pulse_core::supervision::validate_supervision(graph.seat_count, &graph.supervisors)
         .map_err(AppError::from)?;
     pulse_core::supervision::validate_policy(&graph).map_err(AppError::from)?;
+    pulse_core::landlord::validate_landlords(&graph, landlord_count, &direct_landlords)
+        .map_err(AppError::from)?;
+
+    // Resolve effective human landlords for all active seats via verified `pulse_core`.
+    let mut resolved_landlords: Vec<Option<LandlordResolution>> = vec![None; sorted_seats.len()];
+    for (idx, slot) in resolved_landlords.iter_mut().enumerate() {
+        let idx_u8 = u8::try_from(idx).map_err(|_| AppError::SeatCountOutOfBounds)?;
+        if !has_bit(graph.revoked_mask, idx_u8) {
+            let res = pulse_core::landlord::resolve_effective_landlord(
+                &graph,
+                landlord_count,
+                &direct_landlords,
+                idx_u8,
+            )
+            .map_err(AppError::from)?;
+            *slot = Some(res);
+        }
+    }
+
+    // 1. Universal zero seat-ID / agent-endpoint hygiene across ALL landlord cards
+    //    (active, revoked, and unused).
+    let mut all_agent_tokens_lower: BTreeSet<String> = BTreeSet::new();
+    for seat in &sorted_seats {
+        all_agent_tokens_lower.insert(seat.id.to_ascii_lowercase());
+        if let Some((chans, _)) = effective_channels.get(&seat.id) {
+            for ep in chans {
+                if ep.kind == ChannelKind::Matrix {
+                    all_agent_tokens_lower.insert(ep.target.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    for card in &landlord_cards {
+        let fields = landlord_text_fields_lower(card);
+        for field in &fields {
+            if all_agent_tokens_lower
+                .iter()
+                .any(|tok| field.contains(tok.as_str()))
+            {
+                return Err(AppError::PolicyInvalid);
+            }
+        }
+    }
+
+    // 2. Guest & public gateway disjointness from ALL internal protected values
+    //    (non-guest seat IDs, non-guest Matrix targets, internal landlord IDs, and
+    //    ALL 5 kinds of internal landlord contact targets across active & revoked seats).
+    let mut internal_landlord_indices: BTreeSet<u8> = BTreeSet::new();
+    let mut guest_landlord_indices: BTreeSet<u8> = BTreeSet::new();
+    for (idx, seat) in sorted_seats.iter().enumerate() {
+        let dl = direct_landlords[idx];
+        if seat.class == SeatClass::Guest {
+            if dl != NO_LANDLORD {
+                guest_landlord_indices.insert(dl);
+            }
+        } else {
+            if dl != NO_LANDLORD {
+                internal_landlord_indices.insert(dl);
+            }
+            if let Some(res) = resolved_landlords[idx] {
+                internal_landlord_indices.insert(res.landlord);
+            }
+        }
+    }
+    if !guest_landlord_indices.is_disjoint(&internal_landlord_indices) {
+        return Err(AppError::PolicyInvalid);
+    }
+    let mut internal_protected_values: BTreeSet<String> = BTreeSet::new();
+    for seat in &sorted_seats {
+        if seat.class == SeatClass::Guest {
+            continue;
+        }
+        internal_protected_values.insert(seat.id.to_ascii_lowercase());
+        if let Some((chans, _)) = effective_channels.get(&seat.id) {
+            for ep in chans {
+                if ep.kind == ChannelKind::Matrix {
+                    internal_protected_values.insert(ep.target.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    for &l_idx in &internal_landlord_indices {
+        let card = &landlord_cards[usize::from(l_idx)];
+        internal_protected_values.insert(card.id.to_ascii_lowercase());
+        for ch in &card.channels {
+            internal_protected_values.insert(ch.target.to_ascii_lowercase());
+        }
+    }
+    for &gl_idx in &guest_landlord_indices {
+        let fields = landlord_text_fields_lower(&landlord_cards[usize::from(gl_idx)]);
+        for field in &fields {
+            if internal_protected_values
+                .iter()
+                .any(|tok| field.contains(tok.as_str()))
+            {
+                return Err(AppError::PolicyInvalid);
+            }
+        }
+    }
+    for (alias, _gw_seat, gw_channels, _gw_pref) in guest_alias_map.values() {
+        let alias_lower = alias.to_ascii_lowercase();
+        if internal_protected_values
+            .iter()
+            .any(|tok| alias_lower.contains(tok.as_str()))
+        {
+            return Err(AppError::PolicyInvalid);
+        }
+        for ep in gw_channels {
+            let target_lower = ep.target.to_ascii_lowercase();
+            if internal_protected_values
+                .iter()
+                .any(|tok| target_lower.contains(tok.as_str()))
+            {
+                return Err(AppError::PolicyInvalid);
+            }
+        }
+    }
+
+    // 3. Cooperative withholding: transitive inheritance & shared-card confidentiality.
+    for (c_idx, c_seat) in sorted_seats.iter().enumerate() {
+        let c_u8 = u8::try_from(c_idx).map_err(|_| AppError::SeatCountOutOfBounds)?;
+        if has_bit(graph.revoked_mask, c_u8) {
+            continue;
+        }
+        let c_binding = seat_principal.get(&c_seat.id);
+        if !is_cooperative_seat(c_seat.class, c_binding) {
+            continue;
+        }
+        let c_contours: BTreeSet<&str> = seat_contours
+            .get(&c_seat.id)
+            .map(|s| s.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+
+        let mut restricted_seats_mask: u64 = 0;
+        let mut restricted_landlord_indices: BTreeSet<u8> = BTreeSet::new();
+        for (r_idx, r_seat) in sorted_seats.iter().enumerate() {
+            if r_idx == c_idx {
+                continue;
+            }
+            let r_u8 = u8::try_from(r_idx).map_err(|_| AppError::SeatCountOutOfBounds)?;
+            let r_contours: BTreeSet<&str> = seat_contours
+                .get(&r_seat.id)
+                .map(|s| s.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let r_isolated = seat_principal
+                .get(&r_seat.id)
+                .is_some_and(|p| p.execution_class.adversarial_isolation());
+            if is_restricted_for_cooperative_seat(
+                c_seat.class,
+                c_binding,
+                &c_contours,
+                &r_contours,
+                r_seat.class,
+                r_isolated,
+            ) {
+                restricted_seats_mask |= bit_of(r_u8);
+                if direct_landlords[r_idx] != NO_LANDLORD {
+                    restricted_landlord_indices.insert(direct_landlords[r_idx]);
+                }
+                if let Some(res) = resolved_landlords[r_idx] {
+                    restricted_landlord_indices.insert(res.landlord);
+                } else if r_seat.class != SeatClass::Guest {
+                    // Revoked non-guest seat without direct landlord: walk ancestors for inherited card.
+                    let mut cur = r_u8;
+                    for _ in 0..graph.seat_count {
+                        let dl = direct_landlords[usize::from(cur)];
+                        if dl != NO_LANDLORD {
+                            restricted_landlord_indices.insert(dl);
+                            break;
+                        }
+                        let sup = graph.supervisors[usize::from(cur)];
+                        if sup == NO_SEAT {
+                            break;
+                        }
+                        cur = sup;
+                    }
+                }
+            }
+        }
+
+        let c_proj = pulse_core::visibility::project_view(&graph, c_u8).map_err(AppError::from)?;
+        let mut disclosed_seats: Vec<u8> = Vec::with_capacity(usize::from(c_proj.visible_peer_count) + 2);
+        disclosed_seats.push(c_u8);
+        if !c_proj.caller_is_guest && c_proj.supervisor != NO_SEAT {
+            disclosed_seats.push(c_proj.supervisor);
+        }
+        for p_idx in 0..graph.seat_count {
+            if has_bit(c_proj.peer_mask, p_idx) {
+                disclosed_seats.push(p_idx);
+            }
+        }
+
+        // (a) No disclosed seat may inherit its landlord through any restricted seat.
+        for &s_u8 in &disclosed_seats {
+            let mut cur = s_u8;
+            for _ in 0..graph.seat_count {
+                if has_bit(restricted_seats_mask, cur) {
+                    return Err(AppError::PolicyInvalid);
+                }
+                if direct_landlords[usize::from(cur)] != NO_LANDLORD {
+                    break;
+                }
+                let sup = graph.supervisors[usize::from(cur)];
+                if sup == NO_SEAT {
+                    break;
+                }
+                cur = sup;
+            }
+        }
+
+        // (b) Shared-card + free-text confidentiality against all restricted landlords.
+        for &s_u8 in &disclosed_seats {
+            let l_idx = resolved_landlords[usize::from(s_u8)]
+                .ok_or(AppError::LandlordMissing)?
+                .landlord;
+            let l_card = &landlord_cards[usize::from(l_idx)];
+            let l_fields = landlord_text_fields_lower(l_card);
+            for &r_l_idx in &restricted_landlord_indices {
+                if l_idx == r_l_idx && l_card.cooperative_shared {
+                    continue;
+                }
+                let r_card = &landlord_cards[usize::from(r_l_idx)];
+                let r_id_lower = r_card.id.to_ascii_lowercase();
+                for field in &l_fields {
+                    if field.contains(r_id_lower.as_str()) {
+                        return Err(AppError::PolicyInvalid);
+                    }
+                    for r_ch in &r_card.channels {
+                        let r_target_lower = r_ch.target.to_ascii_lowercase();
+                        if field.contains(r_target_lower.as_str()) {
+                            return Err(AppError::PolicyInvalid);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let mut compiled_seats = Vec::with_capacity(sorted_seats.len());
     for (idx, seat) in sorted_seats.iter().enumerate() {
@@ -472,10 +847,10 @@ pub fn build_compiled_policy(
             .get(&seat.id)
             .map(|s| s.iter().cloned().collect())
             .unwrap_or_default();
-        let (gw_alias, gw_target, gw_channels) = guest_alias_map
+        let (gw_alias, gw_target, gw_channels, gw_preferred) = guest_alias_map
             .get(&idx_u8)
-            .map(|(a, g, c)| (Some(a.clone()), Some(g.clone()), c.clone()))
-            .unwrap_or((None, None, Vec::new()));
+            .map(|(a, g, c, p)| (Some(a.clone()), Some(g.clone()), c.clone(), p.clone()))
+            .unwrap_or((None, None, Vec::new(), None));
 
         let view = if is_revoked {
             None
@@ -513,20 +888,54 @@ pub fn build_compiled_policy(
             } else {
                 None
             };
-            let supervisor_channels = if let Some(sup) = &supervisor {
-                effective_channels
-                    .get(sup)
-                    .cloned()
-                    .ok_or(AppError::PolicyInvalid)?
+            let (supervisor_channels, supervisor_preferred_channel, supervisor_landlord) =
+                if let Some(sup) = &supervisor {
+                    let (chans, pref) = effective_channels
+                        .get(sup)
+                        .cloned()
+                        .ok_or(AppError::PolicyInvalid)?;
+                    let sup_res = resolved_landlords[usize::from(proj.supervisor)]
+                        .ok_or(AppError::LandlordMissing)?;
+                    let sup_card = &landlord_cards[usize::from(sup_res.landlord)];
+                    let sup_src = if !sup_res.inherited {
+                        Some(sup.clone())
+                    } else {
+                        None
+                    };
+                    (
+                        chans,
+                        Some(pref),
+                        Some(build_landlord_view(sup_card, sup_res.inherited, sup_src)),
+                    )
+                } else {
+                    (Vec::new(), None, None)
+                };
+
+            // Caller landlord with strict 1-hop provenance disclosure.
+            let caller_res = resolved_landlords[idx].ok_or(AppError::LandlordMissing)?;
+            let caller_card = &landlord_cards[usize::from(caller_res.landlord)];
+            let caller_source_seat = if !caller_res.inherited {
+                Some(seat.id.clone())
+            } else if let Some(sup) = &supervisor {
+                let sup_res = resolved_landlords[usize::from(proj.supervisor)]
+                    .ok_or(AppError::LandlordMissing)?;
+                if !sup_res.inherited {
+                    Some(sup.clone())
+                } else {
+                    None
+                }
             } else {
-                Vec::new()
+                None
             };
+            let caller_landlord =
+                build_landlord_view(caller_card, caller_res.inherited, caller_source_seat);
 
             let gateway = if proj.caller_is_guest && proj.gateway != NO_SEAT {
                 let alias = gw_alias.clone().ok_or(AppError::PolicyInvalid)?;
                 Some(GatewayView {
                     alias,
                     route_mode: ROUTE_MODE_GATEWAY_ONLY.to_string(),
+                    preferred_channel: gw_preferred.clone(),
                     channels: gw_channels.clone(),
                 })
             } else {
@@ -543,13 +952,22 @@ pub fn build_compiled_policy(
                     }
                     let peer_id = &sorted_seats[usize::from(peer_idx)].id;
                     let can_message = has_bit(proj.messageable_mask, peer_idx);
-                    let channels = if can_message {
-                        effective_channels
+                    let (channels, preferred_channel) = if can_message {
+                        let (chans, pref) = effective_channels
                             .get(peer_id)
                             .cloned()
-                            .ok_or(AppError::PolicyInvalid)?
+                            .ok_or(AppError::PolicyInvalid)?;
+                        (chans, Some(pref))
                     } else {
-                        Vec::new()
+                        (Vec::new(), None)
+                    };
+                    let peer_res = resolved_landlords[usize::from(peer_idx)]
+                        .ok_or(AppError::LandlordMissing)?;
+                    let peer_card = &landlord_cards[usize::from(peer_res.landlord)];
+                    let peer_src = if !peer_res.inherited {
+                        Some(peer_id.clone())
+                    } else {
+                        None
                     };
                     peers.push(PeerEntry {
                         seat: peer_id.clone(),
@@ -557,7 +975,13 @@ pub fn build_compiled_policy(
                         tools: tools_map.get(peer_id).cloned().unwrap_or_default(),
                         can_message,
                         readiness: Readiness::Unknown,
+                        preferred_channel,
                         channels,
+                        landlord: Some(build_landlord_view(
+                            peer_card,
+                            peer_res.inherited,
+                            peer_src,
+                        )),
                     });
                 }
             }
@@ -582,23 +1006,28 @@ pub fn build_compiled_policy(
                 *dst = seat_labels[usize::from(p_idx)];
             }
 
-            let guide_block = render_guide_string(
+            let guide_block = render_guide_string_with_landlord(
                 &proj,
                 &seat_labels[idx],
                 &escalation_label,
                 &peer_labels,
+                &caller_card.id_label,
+                &caller_card.primary_contact_buf,
             )?;
 
             Some(DirectoryView {
-                schema: SCHEMA_DIRECTORY_VIEW_V2.to_string(),
+                schema: SCHEMA_DIRECTORY_VIEW_V3.to_string(),
                 caller: CallerSummary {
                     seat: seat.id.clone(),
                     class: seat.class,
                     trust_boundary,
                     adversarial_isolation,
                 },
+                landlord: Some(caller_landlord),
                 supervisor,
+                supervisor_preferred_channel,
                 supervisor_channels,
+                supervisor_landlord,
                 gateway,
                 visible_peer_count: peers.len(),
                 guide_peers_truncated: proj.peers_truncated,
@@ -640,11 +1069,11 @@ pub fn load_topology_and_policy(
 ) -> Result<(TopologyExport, PulsePolicy), AppError> {
     let topo_bytes = read_regular_file_anchored(topology_path, MAX_POLICY_FILE_BYTES, false)?;
     let topology: TopologyExport =
-        serde_json::from_slice(&topo_bytes).map_err(|_| AppError::TopologyInvalid)?;
+        from_json_slice_strict(&topo_bytes).map_err(|_| AppError::TopologyInvalid)?;
 
     let policy_bytes = read_regular_file_anchored(policy_path, MAX_POLICY_FILE_BYTES, true)?;
     let policy_str = std::str::from_utf8(&policy_bytes).map_err(|_| AppError::PolicyInvalid)?;
-    let policy: PulsePolicy = toml::from_str(policy_str).map_err(|_| AppError::PolicyInvalid)?;
+    let policy = parse_policy_toml(policy_str)?;
 
     Ok((topology, policy))
 }
@@ -655,7 +1084,7 @@ fn load_store_current(store_dir: &DirHandle) -> Result<Option<StoreCurrent>, App
     }
     let bytes = store_dir.read_file_bounded("current.json", MAX_POLICY_FILE_BYTES, true)?;
     let cur: StoreCurrent =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::ViewInvalid)?;
+        from_json_slice_strict(&bytes).map_err(|_| AppError::ViewInvalid)?;
     if cur.schema != SCHEMA_STORE_CURRENT {
         return Err(AppError::ViewInvalid);
     }
@@ -669,7 +1098,7 @@ fn load_revocation_ledger(store_dir: &DirHandle) -> Result<Option<RevocationLedg
     }
     let bytes = store_dir.read_file_bounded("revocations.json", MAX_POLICY_FILE_BYTES, true)?;
     let ledger: RevocationLedger =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::ViewInvalid)?;
+        from_json_slice_strict(&bytes).map_err(|_| AppError::ViewInvalid)?;
     if ledger.schema != SCHEMA_REVOCATIONS {
         return Err(AppError::ViewInvalid);
     }
@@ -691,7 +1120,7 @@ fn load_generation_meta(
     let active_dir = gens_dir.open_subdir(&current.generation_dir, true)?;
     let bytes = active_dir.read_file_bounded("meta.json", MAX_POLICY_FILE_BYTES, true)?;
     let meta: GenerationMeta =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::ViewInvalid)?;
+        from_json_slice_strict(&bytes).map_err(|_| AppError::ViewInvalid)?;
     if meta.schema != SCHEMA_GENERATION_META
         || meta.policy_generation != current.active_generation
         || meta.raw_observe_masks.len() != meta.seats.len()
@@ -713,7 +1142,7 @@ fn load_generation_revocations_opt(
     }
     let bytes = active_dir.read_file_bounded("revocations.json", MAX_POLICY_FILE_BYTES, true)?;
     let ledger: RevocationLedger =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::ViewInvalid)?;
+        from_json_slice_strict(&bytes).map_err(|_| AppError::ViewInvalid)?;
     if ledger.schema != SCHEMA_REVOCATIONS {
         return Err(AppError::ViewInvalid);
     }
@@ -755,7 +1184,10 @@ fn sweep_uncommitted_artifacts(
     committed_gen: Option<u64>,
 ) -> Result<(), AppError> {
     for entry in store_dir.list_entry_names()? {
-        if entry.starts_with(".current.json.tmp.") || entry.starts_with(".revocations.json.tmp.") {
+        if entry.starts_with(".current.json.tmp.")
+            || entry.starts_with(".revocations.json.tmp.")
+            || entry.starts_with(".store.lock.init.")
+        {
             let _ = store_dir.unlink_file_if_exists(&entry);
         }
     }
@@ -807,6 +1239,10 @@ fn has_finalized_store_history(store_dir: &DirHandle) -> Result<bool, AppError> 
         }
     }
     Ok(false)
+}
+
+fn store_has_finalized_history(store_dir: &DirHandle) -> Result<bool, AppError> {
+    Ok(store_dir.exists_entry("current.json")? || has_finalized_store_history(store_dir)?)
 }
 
 fn reconcile_store_locked(store_dir: &DirHandle) -> Result<(), AppError> {
@@ -993,11 +1429,28 @@ pub fn compile_store(
     policy_path: &Path,
     store_path: &Path,
 ) -> Result<CompileSummary, AppError> {
+    compile_store_with_lock_hook(topology_path, policy_path, store_path, || {})
+}
+
+#[doc(hidden)]
+pub fn compile_store_with_lock_hook<H>(
+    topology_path: &Path,
+    policy_path: &Path,
+    store_path: &Path,
+    before_file_flock: H,
+) -> Result<CompileSummary, AppError>
+where
+    H: FnOnce(),
+{
     let (topology, policy) = load_topology_and_policy(topology_path, policy_path)?;
     let compiled = build_compiled_policy(&topology, &policy)?;
 
     let store_dir = DirHandle::open_or_create_owner_dir(store_path)?;
-    let _store_lock = store_dir.lock_exclusive(".store.lock")?;
+    let _store_lock = store_dir.lock_exclusive_bootstrap_or_existing_with_hook(
+        ".store.lock",
+        || Ok(!store_has_finalized_history(&store_dir)?),
+        before_file_flock,
+    )?;
     reconcile_store_locked(&store_dir)?;
 
     let prior_current = load_store_current(&store_dir)?;
@@ -1338,7 +1791,7 @@ pub fn compile_store(
 
 fn serialize_seat_artifact(seat: &CompiledSeat) -> Result<Vec<u8>, AppError> {
     if let Some(view) = &seat.view {
-        serde_json::to_vec_pretty(view).map_err(|_| AppError::AtomicPublishFailed)
+        serialize_directory_view_preserving_version(view)
     } else {
         let tombstone = DirectoryRevoked {
             schema: SCHEMA_DIRECTORY_REVOKED.to_string(),
@@ -1353,9 +1806,22 @@ fn serialize_seat_artifact(seat: &CompiledSeat) -> Result<Vec<u8>, AppError> {
 /// a fail-closed `directory-revoked/v1` tombstone, and scrub the revoked seat
 /// from all other active principals' static views under an exclusive store lock.
 pub fn revoke_seat(store_path: &Path, seat: &str) -> Result<RevocationLedger, AppError> {
-    revoke_seat_with_hook(store_path, seat, || Ok(()))
+    revoke_seat_with_hooks(store_path, seat, || {}, || Ok(()))
 }
 
+#[doc(hidden)]
+pub fn revoke_seat_with_lock_hook<H>(
+    store_path: &Path,
+    seat: &str,
+    before_file_flock: H,
+) -> Result<RevocationLedger, AppError>
+where
+    H: FnOnce(),
+{
+    revoke_seat_with_hooks(store_path, seat, before_file_flock, || Ok(()))
+}
+
+#[cfg(test)]
 fn revoke_seat_with_hook<F>(
     store_path: &Path,
     seat: &str,
@@ -1364,9 +1830,22 @@ fn revoke_seat_with_hook<F>(
 where
     F: FnOnce() -> Result<(), AppError>,
 {
+    revoke_seat_with_hooks(store_path, seat, || {}, before_ledger_commit)
+}
+
+fn revoke_seat_with_hooks<H, F>(
+    store_path: &Path,
+    seat: &str,
+    before_file_flock: H,
+    before_ledger_commit: F,
+) -> Result<RevocationLedger, AppError>
+where
+    H: FnOnce(),
+    F: FnOnce() -> Result<(), AppError>,
+{
     let _ = label_from_str(seat)?;
     let store_dir = DirHandle::open_existing(store_path, true)?;
-    let _store_lock = store_dir.lock_exclusive(".store.lock")?;
+    let _store_lock = store_dir.lock_exclusive_required_with_hook(".store.lock", before_file_flock)?;
     reconcile_store_locked(&store_dir)?;
     let Some(current) = load_store_current(&store_dir)? else {
         return Err(AppError::InputCustody);
@@ -1484,7 +1963,14 @@ struct ViewSchemaPeek {
     schema: String,
 }
 
-fn verify_directory_view_common(view: &DirectoryView, is_v2: bool) -> Result<(), AppError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ViewVersion {
+    V1,
+    V2,
+    V3,
+}
+
+fn verify_directory_view_common(view: &DirectoryView, version: ViewVersion) -> Result<(), AppError> {
     let caller_label = label_from_str(&view.caller.seat)?;
     let valid_caller_tuple = match view.caller.class {
         SeatClass::Operator => {
@@ -1496,11 +1982,16 @@ fn verify_directory_view_common(view: &DirectoryView, is_v2: bool) -> Result<(),
                 || (view.caller.trust_boundary == "os_uid_isolated"
                     && view.caller.adversarial_isolation)
         }
-        SeatClass::Guest => {
-            (view.caller.trust_boundary == "os_uid_guest" && view.caller.adversarial_isolation)
-                || (view.caller.trust_boundary == "same_uid_cooperative"
-                    && !view.caller.adversarial_isolation)
-        }
+        SeatClass::Guest => match version {
+            ViewVersion::V3 => {
+                view.caller.trust_boundary == "os_uid_guest" && view.caller.adversarial_isolation
+            }
+            ViewVersion::V1 | ViewVersion::V2 => {
+                (view.caller.trust_boundary == "os_uid_guest" && view.caller.adversarial_isolation)
+                    || (view.caller.trust_boundary == "same_uid_cooperative"
+                        && !view.caller.adversarial_isolation)
+            }
+        },
     };
     if !valid_caller_tuple {
         return Err(AppError::ViewInvalid);
@@ -1533,29 +2024,137 @@ fn verify_directory_view_common(view: &DirectoryView, is_v2: bool) -> Result<(),
         }
     }
 
-    if !is_v2 {
-        if !view.supervisor_channels.is_empty()
-            || view.gateway.as_ref().is_some_and(|gw| !gw.channels.is_empty())
-            || view.peers.iter().any(|p| !p.channels.is_empty())
-        {
-            return Err(AppError::ViewInvalid);
-        }
-    } else {
-        if let Some(sup) = &view.supervisor {
-            validate_channel_list_order_unique(&view.supervisor_channels, 1, MAX_CHANNELS_PER_SEAT)
-                .map_err(|_| AppError::ViewInvalid)?;
-            for ep in &view.supervisor_channels {
-                validate_seat_channel_endpoint(ep, sup).map_err(|_| AppError::ViewInvalid)?;
+    let mut seen_landlords: BTreeMap<&str, &LandlordView> = BTreeMap::new();
+    match version {
+        ViewVersion::V1 => {
+            if view.landlord.is_some()
+                || view.supervisor_preferred_channel.is_some()
+                || !view.supervisor_channels.is_empty()
+                || view.supervisor_landlord.is_some()
+                || view
+                    .gateway
+                    .as_ref()
+                    .is_some_and(|gw| gw.preferred_channel.is_some() || !gw.channels.is_empty())
+                || view.peers.iter().any(|p| {
+                    p.preferred_channel.is_some() || !p.channels.is_empty() || p.landlord.is_some()
+                })
+            {
+                return Err(AppError::ViewInvalid);
             }
-        } else if !view.supervisor_channels.is_empty() {
-            return Err(AppError::ViewInvalid);
         }
-
-        if let Some(gw) = &view.gateway {
-            validate_channel_list_order_unique(&gw.channels, 0, MAX_CHANNELS_PER_SEAT)
+        ViewVersion::V2 => {
+            if view.landlord.is_some()
+                || view.supervisor_preferred_channel.is_some()
+                || view.supervisor_landlord.is_some()
+                || view
+                    .gateway
+                    .as_ref()
+                    .is_some_and(|gw| gw.preferred_channel.is_some())
+                || view
+                    .peers
+                    .iter()
+                    .any(|p| p.preferred_channel.is_some() || p.landlord.is_some())
+            {
+                return Err(AppError::ViewInvalid);
+            }
+            if let Some(sup) = &view.supervisor {
+                validate_channel_list_order_unique(
+                    &view.supervisor_channels,
+                    1,
+                    MAX_CHANNELS_PER_SEAT,
+                )
                 .map_err(|_| AppError::ViewInvalid)?;
-            for ep in &gw.channels {
-                validate_gateway_channel_endpoint(ep).map_err(|_| AppError::ViewInvalid)?;
+                for ep in &view.supervisor_channels {
+                    if ep.preferred {
+                        return Err(AppError::ViewInvalid);
+                    }
+                    validate_seat_channel_endpoint(ep, sup).map_err(|_| AppError::ViewInvalid)?;
+                }
+            } else if !view.supervisor_channels.is_empty() {
+                return Err(AppError::ViewInvalid);
+            }
+
+            if let Some(gw) = &view.gateway {
+                validate_channel_list_order_unique(&gw.channels, 0, MAX_CHANNELS_PER_SEAT)
+                    .map_err(|_| AppError::ViewInvalid)?;
+                for ep in &gw.channels {
+                    if ep.preferred {
+                        return Err(AppError::ViewInvalid);
+                    }
+                    validate_gateway_channel_endpoint(ep).map_err(|_| AppError::ViewInvalid)?;
+                }
+            }
+        }
+        ViewVersion::V3 => {
+            let Some(caller_lv) = &view.landlord else {
+                return Err(AppError::ViewInvalid);
+            };
+            validate_wire_landlord_view(caller_lv)?;
+            record_landlord_card(&mut seen_landlords, caller_lv)?;
+
+            if let Some(sup) = &view.supervisor {
+                validate_wire_seat_channels_v3(
+                    &view.supervisor_channels,
+                    view.supervisor_preferred_channel.as_ref(),
+                    sup,
+                )?;
+                let Some(sup_lv) = &view.supervisor_landlord else {
+                    return Err(AppError::ViewInvalid);
+                };
+                validate_wire_landlord_view(sup_lv)?;
+                record_landlord_card(&mut seen_landlords, sup_lv)?;
+                let expected_sup_src = if !sup_lv.inherited {
+                    Some(sup.as_str())
+                } else {
+                    None
+                };
+                if sup_lv.source_seat.as_deref() != expected_sup_src {
+                    return Err(AppError::ViewInvalid);
+                }
+            } else if view.supervisor_preferred_channel.is_some()
+                || !view.supervisor_channels.is_empty()
+                || view.supervisor_landlord.is_some()
+            {
+                return Err(AppError::ViewInvalid);
+            }
+
+            if let Some(gw) = &view.gateway {
+                validate_wire_gateway_channels_v3(&gw.channels, gw.preferred_channel.as_ref())?;
+            }
+
+            // 1-hop provenance wire invariants for caller landlord.
+            if is_guest {
+                if caller_lv.inherited
+                    || caller_lv.source_seat.as_deref() != Some(view.caller.seat.as_str())
+                {
+                    return Err(AppError::ViewInvalid);
+                }
+            } else if !caller_lv.inherited {
+                if caller_lv.source_seat.as_deref() != Some(view.caller.seat.as_str()) {
+                    return Err(AppError::ViewInvalid);
+                }
+            } else {
+                match (&view.supervisor, &view.supervisor_landlord) {
+                    (Some(sup), Some(sup_lv)) => {
+                        if !landlord_cards_equal(caller_lv, sup_lv) {
+                            return Err(AppError::ViewInvalid);
+                        }
+                        let expected_caller_src = if !sup_lv.inherited {
+                            Some(sup.as_str())
+                        } else {
+                            None
+                        };
+                        if caller_lv.source_seat.as_deref() != expected_caller_src {
+                            return Err(AppError::ViewInvalid);
+                        }
+                    }
+                    (None, None) => {
+                        if caller_lv.source_seat.is_some() {
+                            return Err(AppError::ViewInvalid);
+                        }
+                    }
+                    _ => return Err(AppError::ViewInvalid),
+                }
             }
         }
     }
@@ -1605,16 +2204,46 @@ fn verify_directory_view_common(view: &DirectoryView, is_v2: bool) -> Result<(),
             prev_tool = Some(tool.as_str());
         }
 
-        if is_v2 {
-            if peer.can_message {
-                validate_channel_list_order_unique(&peer.channels, 1, MAX_CHANNELS_PER_SEAT)
-                    .map_err(|_| AppError::ViewInvalid)?;
-                for ep in &peer.channels {
-                    validate_seat_channel_endpoint(ep, &peer.seat)
+        match version {
+            ViewVersion::V1 => {}
+            ViewVersion::V2 => {
+                if peer.can_message {
+                    validate_channel_list_order_unique(&peer.channels, 1, MAX_CHANNELS_PER_SEAT)
                         .map_err(|_| AppError::ViewInvalid)?;
+                    for ep in &peer.channels {
+                        if ep.preferred {
+                            return Err(AppError::ViewInvalid);
+                        }
+                        validate_seat_channel_endpoint(ep, &peer.seat)
+                            .map_err(|_| AppError::ViewInvalid)?;
+                    }
+                } else if !peer.channels.is_empty() {
+                    return Err(AppError::ViewInvalid);
                 }
-            } else if !peer.channels.is_empty() {
-                return Err(AppError::ViewInvalid);
+            }
+            ViewVersion::V3 => {
+                if peer.can_message {
+                    validate_wire_seat_channels_v3(
+                        &peer.channels,
+                        peer.preferred_channel.as_ref(),
+                        &peer.seat,
+                    )?;
+                } else if peer.preferred_channel.is_some() || !peer.channels.is_empty() {
+                    return Err(AppError::ViewInvalid);
+                }
+                let Some(peer_lv) = &peer.landlord else {
+                    return Err(AppError::ViewInvalid);
+                };
+                validate_wire_landlord_view(peer_lv)?;
+                record_landlord_card(&mut seen_landlords, peer_lv)?;
+                let expected_peer_src = if !peer_lv.inherited {
+                    Some(peer.seat.as_str())
+                } else {
+                    None
+                };
+                if peer_lv.source_seat.as_deref() != expected_peer_src {
+                    return Err(AppError::ViewInvalid);
+                }
             }
         }
 
@@ -1658,8 +2287,26 @@ fn verify_directory_view_common(view: &DirectoryView, is_v2: bool) -> Result<(),
         guide_peer_count,
     };
 
-    let expected_guide =
-        render_guide_string(&reconstructed, &caller_label, &escalation_label, &peer_labels)?;
+    let expected_guide = match version {
+        ViewVersion::V1 | ViewVersion::V2 => {
+            render_guide_string(&reconstructed, &caller_label, &escalation_label, &peer_labels)?
+        }
+        ViewVersion::V3 => {
+            let caller_lv = view.landlord.as_ref().ok_or(AppError::ViewInvalid)?;
+            let landlord_label =
+                label_from_str(&caller_lv.id).map_err(|_| AppError::ViewInvalid)?;
+            let primary_contact = contact_from_str(&caller_lv.preferred_channel.target)
+                .map_err(|_| AppError::ViewInvalid)?;
+            render_guide_string_with_landlord(
+                &reconstructed,
+                &caller_label,
+                &escalation_label,
+                &peer_labels,
+                &landlord_label,
+                &primary_contact,
+            )?
+        }
+    };
     if expected_guide != view.guide_block || view.guide_block.len() > MAX_GUIDE_BYTES {
         return Err(AppError::ViewInvalid);
     }
@@ -1669,41 +2316,51 @@ fn verify_directory_view_common(view: &DirectoryView, is_v2: bool) -> Result<(),
 
 pub fn verify_directory_view(view: &DirectoryView) -> Result<(), AppError> {
     match view.schema.as_str() {
-        SCHEMA_DIRECTORY_VIEW_V1 => verify_directory_view_common(view, false),
-        SCHEMA_DIRECTORY_VIEW_V2 => verify_directory_view_common(view, true),
+        SCHEMA_DIRECTORY_VIEW_V1 => verify_directory_view_common(view, ViewVersion::V1),
+        SCHEMA_DIRECTORY_VIEW_V2 => verify_directory_view_common(view, ViewVersion::V2),
+        SCHEMA_DIRECTORY_VIEW_V3 => verify_directory_view_common(view, ViewVersion::V3),
         _ => Err(AppError::ViewInvalid),
     }
 }
 
 pub fn parse_and_verify_view_bytes(bytes: &[u8]) -> Result<DirectoryView, AppError> {
-    if let Ok(revoked) = serde_json::from_slice::<DirectoryRevoked>(bytes)
+    if let Ok(revoked) = from_json_slice_strict::<DirectoryRevoked>(bytes)
         && revoked.schema == SCHEMA_DIRECTORY_REVOKED
     {
         return Err(AppError::Revoked);
     }
     let peek: ViewSchemaPeek =
-        serde_json::from_slice(bytes).map_err(|_| AppError::ViewInvalid)?;
+        from_json_slice_strict(bytes).map_err(|_| AppError::ViewInvalid)?;
     match peek.schema.as_str() {
         SCHEMA_DIRECTORY_VIEW_V1 => {
             let v1: DirectoryViewV1 =
-                serde_json::from_slice(bytes).map_err(|_| AppError::ViewInvalid)?;
+                from_json_slice_strict(bytes).map_err(|_| AppError::ViewInvalid)?;
             let view = DirectoryView::from(v1);
-            verify_directory_view_common(&view, false)?;
+            verify_directory_view_common(&view, ViewVersion::V1)?;
             Ok(view)
         }
         SCHEMA_DIRECTORY_VIEW_V2 => {
-            let view: DirectoryView =
-                serde_json::from_slice(bytes).map_err(|_| AppError::ViewInvalid)?;
-            verify_directory_view_common(&view, true)?;
+            let v2: DirectoryViewV2 =
+                from_json_slice_strict(bytes).map_err(|_| AppError::ViewInvalid)?;
+            let view = DirectoryView::from(v2);
+            verify_directory_view_common(&view, ViewVersion::V2)?;
+            Ok(view)
+        }
+        SCHEMA_DIRECTORY_VIEW_V3 => {
+            let v3: DirectoryViewV3 =
+                from_json_slice_strict(bytes).map_err(|_| AppError::ViewInvalid)?;
+            let view = DirectoryView::from(v3);
+            verify_directory_view_common(&view, ViewVersion::V3)?;
             Ok(view)
         }
         _ => Err(AppError::ViewInvalid),
     }
 }
 
-/// Load a `directory-view/v2` (or legacy `directory-view/v1`) file via descriptor-anchored
-/// custody, fail closed on `directory-revoked/v1`, validate all labels and channels,
-/// and re-render `guide_block` via `pulse_core::render::render_guide_block` to reject tampering.
+/// Load a `directory-view/v3` (or legacy `directory-view/v2` / `directory-view/v1`)
+/// file via descriptor-anchored custody, fail closed on `directory-revoked/v1`,
+/// validate all labels, channels, preferred designations, and landlord cards,
+/// and re-render `guide_block` via `pulse_core::render` to reject tampering.
 pub fn load_and_verify_view(view_path: &Path) -> Result<DirectoryView, AppError> {
     let bytes = read_view_file_anchored(view_path, MAX_POLICY_FILE_BYTES)?;
     parse_and_verify_view_bytes(&bytes)
@@ -1748,16 +2405,44 @@ fn rerender_view_guide_block(view: &DirectoryView) -> Result<String, AppError> {
         guide_peers: [NO_SEAT; MAX_GUIDE_PEERS],
         guide_peer_count,
     };
-    render_guide_string(&reconstructed, &caller_label, &escalation_label, &peer_labels)
+    if view.schema == SCHEMA_DIRECTORY_VIEW_V3 {
+        let caller_lv = view.landlord.as_ref().ok_or(AppError::ViewInvalid)?;
+        let landlord_label = label_from_str(&caller_lv.id).map_err(|_| AppError::ViewInvalid)?;
+        let primary_contact = contact_from_str(&caller_lv.preferred_channel.target)
+            .map_err(|_| AppError::ViewInvalid)?;
+        render_guide_string_with_landlord(
+            &reconstructed,
+            &caller_label,
+            &escalation_label,
+            &peer_labels,
+            &landlord_label,
+            &primary_contact,
+        )
+    } else {
+        render_guide_string(&reconstructed, &caller_label, &escalation_label, &peer_labels)
+    }
 }
 
 fn serialize_directory_view_preserving_version(view: &DirectoryView) -> Result<Vec<u8>, AppError> {
-    if view.schema == SCHEMA_DIRECTORY_VIEW_V1 {
-        let v1 = DirectoryViewV1::from_view(view);
-        serde_json::to_vec_pretty(&v1).map_err(|_| AppError::AtomicPublishFailed)
-    } else {
-        serde_json::to_vec_pretty(view).map_err(|_| AppError::AtomicPublishFailed)
+    let bytes = match view.schema.as_str() {
+        SCHEMA_DIRECTORY_VIEW_V1 => {
+            let v1 = DirectoryViewV1::from_view(view);
+            serde_json::to_vec_pretty(&v1).map_err(|_| AppError::AtomicPublishFailed)?
+        }
+        SCHEMA_DIRECTORY_VIEW_V2 => {
+            let v2 = DirectoryViewV2::from_view(view);
+            serde_json::to_vec_pretty(&v2).map_err(|_| AppError::AtomicPublishFailed)?
+        }
+        SCHEMA_DIRECTORY_VIEW_V3 => {
+            let v3 = DirectoryViewV3::try_from_view(view)?;
+            serde_json::to_vec(&v3).map_err(|_| AppError::AtomicPublishFailed)?
+        }
+        _ => return Err(AppError::ViewInvalid),
+    };
+    if bytes.len() > MAX_POLICY_FILE_BYTES {
+        return Err(AppError::InputTooLarge);
     }
+    Ok(bytes)
 }
 
 fn filter_live_revocations_into_view(
@@ -1770,7 +2455,9 @@ fn filter_live_revocations_into_view(
         && revoked_set.contains(sup)
     {
         view.supervisor = None;
+        view.supervisor_preferred_channel = None;
         view.supervisor_channels.clear();
+        view.supervisor_landlord = None;
         changed = true;
     }
     if view.gateway.is_some()
@@ -1787,9 +2474,36 @@ fn filter_live_revocations_into_view(
         view.guide_peers_truncated = view.peers.len() > MAX_GUIDE_PEERS;
         changed = true;
     }
+    if let Some(lv) = &mut view.landlord
+        && lv
+            .source_seat
+            .as_deref()
+            .is_some_and(|s| revoked_set.contains(s))
+    {
+        lv.source_seat = None;
+    }
+    if let Some(lv) = &mut view.supervisor_landlord
+        && lv
+            .source_seat
+            .as_deref()
+            .is_some_and(|s| revoked_set.contains(s))
+    {
+        lv.source_seat = None;
+    }
+    for peer in &mut view.peers {
+        if let Some(lv) = &mut peer.landlord
+            && lv
+                .source_seat
+                .as_deref()
+                .is_some_and(|s| revoked_set.contains(s))
+        {
+            lv.source_seat = None;
+        }
+    }
     if changed {
         view.guide_block = rerender_view_guide_block(&view)?;
     }
+    verify_directory_view(&view)?;
     Ok(view)
 }
 
@@ -1804,6 +2518,9 @@ fn filter_cooperative_restricted_into_view(
     }
     let caller_contours: BTreeSet<&str> = caller_rec.contours.iter().map(String::as_str).collect();
     let is_restricted = |target_id: &str| -> bool {
+        if target_id == caller_rec.id {
+            return false;
+        }
         let Some(target_rec) = meta.seats.iter().find(|s| s.id == target_id) else {
             return true;
         };
@@ -1827,7 +2544,9 @@ fn filter_cooperative_restricted_into_view(
         && is_restricted(sup)
     {
         view.supervisor = None;
+        view.supervisor_preferred_channel = None;
         view.supervisor_channels.clear();
+        view.supervisor_landlord = None;
         changed = true;
     }
     let before = view.peers.len();
@@ -1837,9 +2556,28 @@ fn filter_cooperative_restricted_into_view(
         view.guide_peers_truncated = view.peers.len() > MAX_GUIDE_PEERS;
         changed = true;
     }
+    if let Some(lv) = &mut view.landlord
+        && lv.inherited
+        && lv.source_seat.as_deref().is_some_and(&is_restricted)
+    {
+        lv.source_seat = None;
+    }
+    if let Some(lv) = &mut view.supervisor_landlord
+        && lv.source_seat.as_deref().is_some_and(&is_restricted)
+    {
+        lv.source_seat = None;
+    }
+    for peer in &mut view.peers {
+        if let Some(lv) = &mut peer.landlord
+            && lv.source_seat.as_deref().is_some_and(&is_restricted)
+        {
+            lv.source_seat = None;
+        }
+    }
     if changed {
         view.guide_block = rerender_view_guide_block(&view)?;
     }
+    verify_directory_view(&view)?;
     Ok(view)
 }
 
@@ -2447,6 +3185,41 @@ fn select_route_channels(
     }
 }
 
+fn select_preferred_channel(
+    view: &DirectoryView,
+    mode: WireRouteMode,
+    target: &str,
+) -> Option<ChannelEndpoint> {
+    match mode {
+        WireRouteMode::AskSupervisor => view.supervisor_preferred_channel.clone(),
+        WireRouteMode::AskPeer => view
+            .peers
+            .iter()
+            .find(|p| p.seat == target && p.can_message)
+            .and_then(|p| p.preferred_channel.clone()),
+        WireRouteMode::GatewayOnly => view
+            .gateway
+            .as_ref()
+            .and_then(|gw| gw.preferred_channel.clone()),
+    }
+}
+
+fn select_route_landlord(
+    view: &DirectoryView,
+    mode: WireRouteMode,
+    target: &str,
+) -> Option<LandlordView> {
+    match mode {
+        WireRouteMode::AskSupervisor => view.supervisor_landlord.clone(),
+        WireRouteMode::AskPeer => view
+            .peers
+            .iter()
+            .find(|p| p.seat == target && p.can_message)
+            .and_then(|p| p.landlord.clone()),
+        WireRouteMode::GatewayOnly => None,
+    }
+}
+
 /// Adjudicate a route locally against a verified `DirectoryView` via
 /// `pulse_core::routing::check_local_route`.
 pub fn route_from_view(view: &DirectoryView, target: &str) -> Result<LocalRouteOutput, AppError> {
@@ -2476,14 +3249,53 @@ pub fn route_from_view(view: &DirectoryView, target: &str) -> Result<LocalRouteO
     .map_err(AppError::from)?;
 
     let wire_mode = WireRouteMode::from(mode);
+    let preferred_channel = select_preferred_channel(view, wire_mode, target);
     let channels = select_route_channels(view, wire_mode, target);
+    let landlord = select_route_landlord(view, wire_mode, target);
 
     Ok(LocalRouteOutput {
         caller: view.caller.seat.clone(),
         target: target.to_string(),
         permitted: true,
         mode: wire_mode,
+        preferred_channel,
         channels,
+        landlord,
+    })
+}
+
+/// Resolve the accountable human landlord for `target` strictly from the
+/// caller's verified `directory-view/v3` projection. Returns uniform
+/// `AppError::AccessDenied` for hidden, nonexistent, revoked, guest-gateway,
+/// and legacy `v1`/`v2` queries (zero existence oracle).
+pub fn landlord_from_view(
+    view: &DirectoryView,
+    target: &str,
+) -> Result<LandlordQueryOutput, AppError> {
+    let _ = label_from_str(target)?;
+    if view.schema != SCHEMA_DIRECTORY_VIEW_V3 {
+        return Err(AppError::AccessDenied);
+    }
+    let caller_is_guest = view.caller.class == SeatClass::Guest;
+    let landlord = if target == view.caller.seat {
+        view.landlord.clone()
+    } else if !caller_is_guest && view.supervisor.as_deref() == Some(target) {
+        view.supervisor_landlord.clone()
+    } else if !caller_is_guest {
+        view.peers
+            .iter()
+            .find(|p| p.seat == target)
+            .and_then(|p| p.landlord.clone())
+    } else {
+        None
+    };
+    let Some(landlord) = landlord else {
+        return Err(AppError::AccessDenied);
+    };
+    Ok(LandlordQueryOutput {
+        caller: view.caller.seat.clone(),
+        target: target.to_string(),
+        landlord,
     })
 }
 
@@ -2520,18 +3332,28 @@ pub fn simulate_route(
     match pulse_core::routing::check_route(&compiled.graph, caller_idx, target_idx) {
         Ok(dec) => {
             let wire_mode = WireRouteMode::from(dec.mode);
+            let preferred_channel = caller_seat
+                .view
+                .as_ref()
+                .and_then(|v| select_preferred_channel(v, wire_mode, target));
             let channels = caller_seat
                 .view
                 .as_ref()
                 .map(|v| select_route_channels(v, wire_mode, target))
                 .unwrap_or_default();
+            let landlord = caller_seat
+                .view
+                .as_ref()
+                .and_then(|v| select_route_landlord(v, wire_mode, target));
             Ok(SimulateRouteOutput {
                 authoritative: false,
                 caller: caller.to_string(),
                 target: target.to_string(),
                 permitted: true,
                 mode: Some(wire_mode),
+                preferred_channel,
                 channels,
+                landlord,
                 refusal_code: None,
             })
         }
@@ -2541,7 +3363,9 @@ pub fn simulate_route(
             target: target.to_string(),
             permitted: false,
             mode: None,
+            preferred_channel: None,
             channels: Vec::new(),
+            landlord: None,
             refusal_code: Some(AppError::from(err).code().to_string()),
         }),
     }
@@ -2550,7 +3374,56 @@ pub fn simulate_route(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::{GatewayBinding, GrantEntry, TopologySeat};
+    use crate::schema::{
+        GatewayBinding, GrantEntry, LandlordChannelInput, LandlordChannelKind, TopologySeat,
+    };
+
+    fn test_landlords(cooperative_shared: bool) -> BTreeMap<String, LandlordCardInput> {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "owner-alice".to_string(),
+            LandlordCardInput {
+                display_name: "Alice Operator".to_string(),
+                role: Some("Fleet Lead".to_string()),
+                cooperative_shared,
+                channels: vec![
+                    LandlordChannelInput {
+                        kind: LandlordChannelKind::Matrix,
+                        target: "@alice-human:example.invalid".to_string(),
+                        preferred: true,
+                    },
+                    LandlordChannelInput {
+                        kind: LandlordChannelKind::Email,
+                        target: "alice@example.invalid".to_string(),
+                        preferred: false,
+                    },
+                ],
+            },
+        );
+        map.insert(
+            "client-bob".to_string(),
+            LandlordCardInput {
+                display_name: "Bob External".to_string(),
+                role: Some("Guest Sponsor".to_string()),
+                cooperative_shared: false,
+                channels: vec![LandlordChannelInput {
+                    kind: LandlordChannelKind::Email,
+                    target: "bob-public@guest.example".to_string(),
+                    preferred: true,
+                }],
+            },
+        );
+        map
+    }
+
+    fn test_seat_landlords(with_guest: bool) -> BTreeMap<String, String> {
+        let mut map = BTreeMap::new();
+        map.insert("seat-root".to_string(), "owner-alice".to_string());
+        if with_guest {
+            map.insert("seat-guest".to_string(), "client-bob".to_string());
+        }
+        map
+    }
 
     #[test]
     fn multi_uid_delivery_auth_unit_check() -> Result<(), Box<dyn std::error::Error>> {
@@ -2605,6 +3478,8 @@ mod tests {
             domains: BTreeMap::new(),
             tools: BTreeMap::new(),
             channels: BTreeMap::new(),
+            landlords: test_landlords(false),
+            seat_landlords: test_seat_landlords(true),
             grants: vec![
                 GrantEntry {
                     from: "seat-alpha".to_string(),
@@ -2780,6 +3655,8 @@ mod tests {
             domains: BTreeMap::new(),
             tools: BTreeMap::new(),
             channels: BTreeMap::new(),
+            landlords: test_landlords(true),
+            seat_landlords: test_seat_landlords(true),
             grants: vec![
                 GrantEntry {
                     from: "seat-coop".to_string(),
@@ -2979,6 +3856,8 @@ mod tests {
             domains: BTreeMap::new(),
             tools: BTreeMap::new(),
             channels: BTreeMap::new(),
+            landlords: test_landlords(false),
+            seat_landlords: test_seat_landlords(false),
             grants: vec![
                 GrantEntry {
                     from: "seat-alpha".to_string(),

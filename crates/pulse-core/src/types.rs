@@ -2,12 +2,16 @@
 //! helpers (`FSPEC-001`..`FSPEC-003`).
 
 pub const MAX_SEATS: usize = 64;
+pub const MAX_LANDLORDS: usize = 64;
 pub const MAX_GUIDE_PEERS: usize = 6;
 pub const MAX_GUIDE_BYTES: usize = 1024;
 pub const MAX_LABEL_BYTES: usize = 64;
+pub const MAX_CONTACT_BYTES: usize = 128;
 pub const NO_SEAT: u8 = 0xFF;
+pub const NO_LANDLORD: u8 = 0xFF;
 
 pub(crate) const MAX_SEATS_U8: u8 = 64;
+pub(crate) const MAX_LANDLORDS_U8: u8 = 64;
 pub(crate) const MAX_GUIDE_PEERS_U8: u8 = 6;
 pub(crate) const MAX_U64: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 
@@ -28,6 +32,9 @@ pub enum CoreError {
     RouteDenied,
     LabelInvalid,
     RenderBudgetExceeded,
+    LandlordMissing,
+    LandlordUnknown,
+    ContactInvalid,
 }
 
 #[cfg_attr(feature = "debug", derive(Debug, PartialEq, Eq))]
@@ -89,6 +96,21 @@ pub struct RouteDecision {
 pub struct LabelBuf {
     pub bytes: [u8; 64],
     pub len: u8,
+}
+
+#[cfg_attr(feature = "debug", derive(Debug, PartialEq, Eq))]
+#[derive(Clone, Copy)]
+pub struct ContactBuf {
+    pub bytes: [u8; 128],
+    pub len: u8,
+}
+
+#[cfg_attr(feature = "debug", derive(Debug, PartialEq, Eq))]
+#[derive(Clone, Copy)]
+pub struct LandlordResolution {
+    pub landlord: u8,
+    pub source_seat: u8,
+    pub inherited: bool,
 }
 
 #[cfg_attr(feature = "debug", derive(Debug, PartialEq, Eq))]

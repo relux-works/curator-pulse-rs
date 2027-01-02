@@ -18,9 +18,10 @@ use pulse_cli::peercred::VerifiedPeerUid;
 use pulse_cli::readiness::{apply_readiness_to_view, probe_readiness};
 use pulse_cli::schema::{
     DeliveryAckStatus, DeliveryRefusalCode, ExecutionClass, GatewayBinding, GrantEntry,
-    MAX_DELIVERY_ACK_BYTES, PrincipalBinding, PulsePolicy, Readiness, SCHEMA_DELIVERY_AUTH,
-    SCHEMA_PULSE_POLICY, SCHEMA_TOPOLOGY_EXPORT, SeatClass, TopologyExport, TopologySeat,
-    WireRouteMode, parse_and_validate_delivery_ack,
+    LandlordCardInput, LandlordChannelInput, LandlordChannelKind, MAX_DELIVERY_ACK_BYTES,
+    PrincipalBinding, PulsePolicy, Readiness, SCHEMA_DELIVERY_AUTH, SCHEMA_PULSE_POLICY,
+    SCHEMA_TOPOLOGY_EXPORT, SeatClass, TopologyExport, TopologySeat, WireRouteMode,
+    parse_and_validate_delivery_ack,
 };
 use pulse_core::{MAX_GUIDE_BYTES, MAX_GUIDE_PEERS};
 
@@ -137,6 +138,44 @@ fn delivery_fixture(
         ExecutionClass::IsolatedWorker
     };
 
+    let mut landlords = BTreeMap::new();
+    landlords.insert(
+        "owner-alice".to_string(),
+        LandlordCardInput {
+            display_name: "Alice Operator".to_string(),
+            role: Some("Fleet Lead".to_string()),
+            cooperative_shared: true,
+            channels: vec![
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Matrix,
+                    target: "@alice-human:example.invalid".to_string(),
+                    preferred: true,
+                },
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Email,
+                    target: "alice@example.invalid".to_string(),
+                    preferred: false,
+                },
+            ],
+        },
+    );
+    landlords.insert(
+        "client-bob".to_string(),
+        LandlordCardInput {
+            display_name: "Bob External".to_string(),
+            role: Some("Guest Sponsor".to_string()),
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Email,
+                target: "bob-public@guest.example".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    let mut seat_landlords = BTreeMap::new();
+    seat_landlords.insert("seat-root".to_string(), "owner-alice".to_string());
+    seat_landlords.insert("seat-guest".to_string(), "client-bob".to_string());
+
     let policy = PulsePolicy {
         schema: SCHEMA_PULSE_POLICY.to_string(),
         policy_generation: 1,
@@ -145,6 +184,8 @@ fn delivery_fixture(
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
         channels: BTreeMap::new(),
+        landlords,
+        seat_landlords,
         grants: vec![
             GrantEntry {
                 from: "seat-alpha".to_string(),
@@ -369,6 +410,20 @@ fn cp_deliv_002_ack_only_schema_rejects_snapshot_fields() -> Result<(), Box<dyn 
         br#"{"schema":"delivery-ack/v1","status":"accepted","correlation_id":"ask-9f8e7d6c5b4a3210","refusal_code":null,"wake_hooks":[]}"#,
         // goals leakage
         br#"{"schema":"delivery-ack/v1","status":"accepted","correlation_id":"ask-9f8e7d6c5b4a3210","refusal_code":null,"goals":[]}"#,
+        // accepted with omitted required-nullable refusal_code
+        br#"{"schema":"delivery-ack/v1","status":"accepted","correlation_id":"ask-9f8e7d6c5b4a3210"}"#,
+        // refused with omitted required-nullable correlation_id
+        br#"{"schema":"delivery-ack/v1","status":"refused","refusal_code":"access_denied"}"#,
+        // positional JSON array representation
+        br#"["delivery-ack/v1","accepted","ask-9f8e7d6c5b4a3210",null]"#,
+        // duplicate key
+        br#"{"schema":"delivery-ack/v1","status":"accepted","status":"accepted","correlation_id":"ask-9f8e7d6c5b4a3210","refusal_code":null}"#,
+        // object-form unit enum status (accepted)
+        br#"{"schema":"delivery-ack/v1","status":{"accepted":null},"correlation_id":"ask-9f8e7d6c5b4a3210","refusal_code":null}"#,
+        // object-form unit enum status (refused)
+        br#"{"schema":"delivery-ack/v1","status":{"refused":null},"correlation_id":null,"refusal_code":"access_denied"}"#,
+        // object-form unit enum refusal_code
+        br#"{"schema":"delivery-ack/v1","status":"refused","correlation_id":null,"refusal_code":{"access_denied":null}}"#,
     ];
     for case in invalid_cases {
         assert_eq!(
@@ -505,6 +560,42 @@ fn cp_deliv_003_advisory_readiness_25ms_deadline_and_unknown_fallback()
     let missing_res = probe_readiness(&scratch.path().join("no-such.sock"), &targets);
     assert_eq!(missing_res.get("seat-beta"), Some(&Readiness::Unknown));
 
+    // 3b. Duplicate decoded keys (literal and escaped) and object-form enum in ReadinessProbeResponse
+    // MUST fail closed to Unknown!
+    for (name, payload) in [
+        (
+            "dup.s",
+            b"{\"protocol\":\"readiness-probe/v1\",\"statuses\":{\"seat-beta\":\"ready\",\"seat-beta\":\"busy\"}}\n"
+                .as_slice(),
+        ),
+        (
+            "dupesc.s",
+            b"{\"protocol\":\"readiness-probe/v1\",\"statuses\":{\"seat-beta\":\"ready\",\"\\u0073eat-beta\":\"ready\"}}\n"
+                .as_slice(),
+        ),
+        (
+            "objenum.s",
+            b"{\"protocol\":\"readiness-probe/v1\",\"statuses\":{\"seat-beta\":{\"ready\":null}}}\n"
+                .as_slice(),
+        ),
+    ] {
+        let bad_sock = scratch.path().join(name);
+        let listener_bad = UnixListener::bind(&bad_sock)?;
+        fs::set_permissions(&bad_sock, fs::Permissions::from_mode(0o600))?;
+        let payload_vec = payload.to_vec();
+        let srv = thread::spawn(move || {
+            if let Ok((mut s, _)) = listener_bad.accept() {
+                let mut reader = BufReader::new(&s);
+                let mut req_line = String::new();
+                let _ = reader.read_line(&mut req_line);
+                let _ = s.write_all(&payload_vec);
+            }
+        });
+        let bad_res = probe_readiness(&bad_sock, &targets);
+        let _ = srv.join();
+        assert_eq!(bad_res.get("seat-beta"), Some(&Readiness::Unknown));
+    }
+
     // 4. Symlink to socket -> fails custody -> Unknown
     let sym_sock = scratch.path().join("sy.s");
     symlink(&ok_sock, &sym_sock)?;
@@ -578,6 +669,23 @@ fn cp_deliv_004_release_latency_rss_and_zero_subprocess_budgets()
         generation: 1,
         seats,
     };
+    let mut landlords = BTreeMap::new();
+    landlords.insert(
+        "owner-alice".to_string(),
+        LandlordCardInput {
+            display_name: "Alice Operator".to_string(),
+            role: Some("Fleet Lead".to_string()),
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Matrix,
+                target: "@alice-human:example.invalid".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    let mut seat_landlords = BTreeMap::new();
+    seat_landlords.insert("seat-00".to_string(), "owner-alice".to_string());
+
     let pol = PulsePolicy {
         schema: SCHEMA_PULSE_POLICY.to_string(),
         policy_generation: 1,
@@ -586,6 +694,8 @@ fn cp_deliv_004_release_latency_rss_and_zero_subprocess_budgets()
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
         channels: BTreeMap::new(),
+        landlords,
+        seat_landlords,
         grants,
         gateways: vec![],
         principals: vec![],
@@ -615,12 +725,13 @@ fn cp_deliv_004_release_latency_rss_and_zero_subprocess_budgets()
     assert!(loaded.guide_block.len() <= MAX_GUIDE_BYTES);
     assert!(loaded.guide_peers_truncated);
 
-    // Real binary smoke check for guide, whoami, peers, route
+    // Real binary smoke check for guide, whoami, peers, route, landlord
     for args in [
         vec!["guide", "--view"],
         vec!["whoami", "--view"],
         vec!["peers", "--view"],
         vec!["route", "seat-00", "--view"],
+        vec!["landlord", "seat-00", "--view"],
     ] {
         let out = Command::new(bin_path())
             .args(&args)

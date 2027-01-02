@@ -20,123 +20,42 @@ set_option maxRecDepth 2048
 
 namespace pulse_core
 
-/-- [pulse_core::render::HEADER_BYTES]
-    Source: 'crates/pulse-core/src/render.rs', lines 9:0-9:59 -/
-@[global_simps, irreducible]
-def render.HEADER_BYTES : Array Std.U8 22#usize :=
-  Array.make 22#usize [
-    35#u8, 35#u8, 32#u8, 70#u8, 108#u8, 101#u8, 101#u8, 116#u8, 32#u8, 83#u8,
-    117#u8, 114#u8, 114#u8, 111#u8, 117#u8, 110#u8, 100#u8, 105#u8, 110#u8,
-    103#u8, 115#u8, 10#u8
-    ]
+/-- [pulse_core::types::MAX_SEATS_U8]
+    Source: 'crates/pulse-core/src/types.rs', lines 13:0-13:39 -/
+@[global_simps, irreducible] def types.MAX_SEATS_U8 : Std.U8 := 64#u8
 
-/-- [pulse_core::render::PREFIX_ME]
-    Source: 'crates/pulse-core/src/render.rs', lines 11:0-11:45 -/
-@[global_simps, irreducible]
-def render.PREFIX_ME : Array Std.U8 12#usize :=
-  Array.make 12#usize [
-    77#u8, 101#u8, 32#u8, 32#u8, 32#u8, 32#u8, 32#u8, 32#u8, 32#u8, 32#u8,
-    32#u8, 32#u8
-    ]
+/-- [pulse_core::types::has_bit]:
+    Source: 'crates/pulse-core/src/types.rs', lines 132:0-138:1 -/
+def types.has_bit (mask : Std.U64) (idx : Std.U8) : Result Bool := do
+  if idx >= types.MAX_SEATS_U8
+  then ok false
+  else let i ← mask >>> idx
+       let i1 ← lift (i &&& 1#u64)
+       ok (i1 != 0#u64)
 
-/-- [pulse_core::render::PREFIX_SUPERVISOR]
-    Source: 'crates/pulse-core/src/render.rs', lines 13:0-13:53 -/
-@[global_simps, irreducible]
-def render.PREFIX_SUPERVISOR : Array Std.U8 12#usize :=
-  Array.make 12#usize [
-    83#u8, 117#u8, 112#u8, 101#u8, 114#u8, 118#u8, 105#u8, 115#u8, 111#u8,
-    114#u8, 32#u8, 32#u8
-    ]
-
-/-- [pulse_core::render::PREFIX_GATEWAY]
-    Source: 'crates/pulse-core/src/render.rs', lines 15:0-15:50 -/
-@[global_simps, irreducible]
-def render.PREFIX_GATEWAY : Array Std.U8 12#usize :=
-  Array.make 12#usize [
-    71#u8, 97#u8, 116#u8, 101#u8, 119#u8, 97#u8, 121#u8, 32#u8, 32#u8, 32#u8,
-    32#u8, 32#u8
-    ]
-
-/-- [pulse_core::render::PREFIX_PEERS]
-    Source: 'crates/pulse-core/src/render.rs', lines 17:0-17:48 -/
-@[global_simps, irreducible]
-def render.PREFIX_PEERS : Array Std.U8 12#usize :=
-  Array.make 12#usize [
-    80#u8, 101#u8, 101#u8, 114#u8, 115#u8, 32#u8, 32#u8, 32#u8, 32#u8, 32#u8,
-    32#u8, 32#u8
-    ]
-
-/-- [pulse_core::render::SUFFIX_MORE]
-    Source: 'crates/pulse-core/src/render.rs', lines 19:0-19:41 -/
-@[global_simps, irreducible]
-def render.SUFFIX_MORE : Array Std.U8 7#usize :=
-  Array.make 7#usize [ 44#u8, 32#u8, 43#u8, 109#u8, 111#u8, 114#u8, 101#u8 ]
-
-/-- [pulse_core::render::is_label_first_byte]:
-    Source: 'crates/pulse-core/src/render.rs', lines 22:0-24:1 -/
-def render.is_label_first_byte (b : Std.U8) : Result Bool := do
-  if b >= 97#u8
-  then
-    if b <= 122#u8
-    then ok true
-    else if b >= 48#u8
-         then ok (b <= 57#u8)
-         else ok false
-  else if b >= 48#u8
-       then ok (b <= 57#u8)
-       else ok false
-
-/-- [pulse_core::render::is_label_byte]:
-    Source: 'crates/pulse-core/src/render.rs', lines 27:0-33:1 -/
-def render.is_label_byte (b : Std.U8) : Result Bool := do
-  if b >= 97#u8
-  then
-    if b <= 122#u8
-    then ok true
-    else
-      if b >= 48#u8
-      then
-        if b <= 57#u8
-        then ok true
-        else
-          if b = 46#u8
-          then ok true
-          else if b = 95#u8
-               then ok true
-               else ok (b = 45#u8)
-      else
-        if b = 46#u8
-        then ok true
-        else if b = 95#u8
-             then ok true
-             else ok (b = 45#u8)
-  else
-    if b >= 48#u8
-    then
-      if b <= 57#u8
-      then ok true
-      else
-        if b = 46#u8
-        then ok true
-        else if b = 95#u8
-             then ok true
-             else ok (b = 45#u8)
-    else
-      if b = 46#u8
-      then ok true
-      else if b = 95#u8
-           then ok true
-           else ok (b = 45#u8)
-
-/-- [pulse_core::types::LabelBuf]
-    Source: 'crates/pulse-core/src/types.rs', lines 89:0-92:1
+/-- [pulse_core::types::LandlordResolution]
+    Source: 'crates/pulse-core/src/types.rs', lines 110:0-114:1
     Visibility: public -/
-structure types.LabelBuf where
-  bytes : Array Std.U8 64#usize
-  len : Std.U8
+structure types.LandlordResolution where
+  landlord : Std.U8
+  source_seat : Std.U8
+  inherited : Bool
+
+/-- [pulse_core::types::PolicyGraph]
+    Source: 'crates/pulse-core/src/types.rs', lines 50:0-59:1
+    Visibility: public -/
+structure types.PolicyGraph where
+  seat_count : Std.U8
+  supervisors : Array Std.U8 64#usize
+  is_guest : Std.U64
+  is_gateway : Std.U64
+  observe_grants : Array Std.U64 64#usize
+  message_grants : Array Std.U64 64#usize
+  gateway_target : Array Std.U8 64#usize
+  revoked_mask : Std.U64
 
 /-- [pulse_core::types::CoreError]
-    Source: 'crates/pulse-core/src/types.rs', lines 16:0-31:1
+    Source: 'crates/pulse-core/src/types.rs', lines 20:0-38:1
     Visibility: public -/
 @[discriminant isize]
 inductive types.CoreError where
@@ -154,609 +73,146 @@ inductive types.CoreError where
 | RouteDenied : types.CoreError
 | LabelInvalid : types.CoreError
 | RenderBudgetExceeded : types.CoreError
+| LandlordMissing : types.CoreError
+| LandlordUnknown : types.CoreError
+| ContactInvalid : types.CoreError
 
-/-- [pulse_core::types::MAX_LABEL_BYTES]
-    Source: 'crates/pulse-core/src/types.rs', lines 7:0-7:38
+/-- [pulse_core::types::MAX_LANDLORDS_U8]
+    Source: 'crates/pulse-core/src/types.rs', lines 14:0-14:43 -/
+@[global_simps, irreducible] def types.MAX_LANDLORDS_U8 : Std.U8 := 64#u8
+
+/-- [pulse_core::types::NO_LANDLORD]
+    Source: 'crates/pulse-core/src/types.rs', lines 11:0-11:33
     Visibility: public -/
-@[global_simps, irreducible] def types.MAX_LABEL_BYTES : Std.Usize := 64#usize
-
-/-- [pulse_core::render::validate_label]: loop body 0:
-    Source: 'crates/pulse-core/src/render.rs', lines 47:4-57:5
-    Visibility: public -/
-@[rust_loop_body]
-def render.validate_label_loop.body
-  (a : Array Std.U8 64#usize) (len : Std.Usize) (ok1 : Bool) (prev_dot : Bool)
-  (i : Std.Usize) :
-  Result (ControlFlow (Bool × Bool × Std.Usize) Bool)
-  := do
-  if i < len
-  then
-    let b ← Array.index_usize a i
-    let b1 ← render.is_label_byte b
-    let ok2 ← if b1
-                then ok ok1
-                else ok false
-    let ok3 ←
-      if prev_dot
-      then if b = 46#u8
-           then ok false
-           else ok ok2
-      else ok ok2
-    let i1 ← i + 1#usize
-    ok (cont (ok3, b = 46#u8, i1))
-  else ok (done ok1)
-
-/-- [pulse_core::render::validate_label]: loop 0:
-    Source: 'crates/pulse-core/src/render.rs', lines 47:4-57:5
-    Visibility: public -/
-@[rust_loop]
-def render.validate_label_loop
-  (a : Array Std.U8 64#usize) (len : Std.Usize) (ok1 : Bool) (prev_dot : Bool)
-  (i : Std.Usize) :
-  Result Bool
-  := do
-  loop
-    (fun (ok2, prev_dot1, i1) => render.validate_label_loop.body a len ok2
-      prev_dot1 i1)
-    (ok1, prev_dot, i)
-
-/-- [pulse_core::render::validate_label]:
-    Source: 'crates/pulse-core/src/render.rs', lines 36:0-63:1
-    Visibility: public -/
-def render.validate_label
-  (label : types.LabelBuf) :
-  Result (core.result.Result Unit types.CoreError)
-  := do
-  let len ← lift (UScalar.cast .Usize label.len)
-  if len = 0#usize
-  then ok (core.result.Result.Err types.CoreError.LabelInvalid)
-  else
-    if len > types.MAX_LABEL_BYTES
-    then ok (core.result.Result.Err types.CoreError.LabelInvalid)
-    else
-      let i ← Array.index_usize label.bytes 0#usize
-      let b ← render.is_label_first_byte i
-      if b
-      then
-        let ok1 ←
-          render.validate_label_loop label.bytes len true false 0#usize
-        if ok1
-        then ok (core.result.Result.Ok ())
-        else ok (core.result.Result.Err types.CoreError.LabelInvalid)
-      else ok (core.result.Result.Err types.CoreError.LabelInvalid)
-
-/-- [pulse_core::types::MAX_GUIDE_PEERS_U8]
-    Source: 'crates/pulse-core/src/types.rs', lines 11:0-11:44 -/
-@[global_simps, irreducible] def types.MAX_GUIDE_PEERS_U8 : Std.U8 := 6#u8
-
-/-- [pulse_core::render::validate_peer_labels]: loop body 0:
-    Source: 'crates/pulse-core/src/render.rs', lines 76:4-81:5 -/
-@[rust_loop_body]
-def render.validate_peer_labels_loop.body
-  (peer_labels : Array types.LabelBuf 6#usize) (limit : Std.Usize) (ok1 : Bool)
-  (i : Std.Usize) :
-  Result (ControlFlow (Bool × Std.Usize) Bool)
-  := do
-  if i < limit
-  then
-    let lb ← Array.index_usize peer_labels i
-    let r ← render.validate_label lb
-    let ok2 ←
-      match r with
-      | core.result.Result.Ok _ => ok ok1
-      | core.result.Result.Err _ => ok false
-    let i1 ← i + 1#usize
-    ok (cont (ok2, i1))
-  else ok (done ok1)
-
-/-- [pulse_core::render::validate_peer_labels]: loop 0:
-    Source: 'crates/pulse-core/src/render.rs', lines 76:4-81:5 -/
-@[rust_loop]
-def render.validate_peer_labels_loop
-  (peer_labels : Array types.LabelBuf 6#usize) (limit : Std.Usize) (ok1 : Bool)
-  (i : Std.Usize) :
-  Result Bool
-  := do
-  loop
-    (fun (ok2, i1) => render.validate_peer_labels_loop.body peer_labels limit
-      ok2 i1)
-    (ok1, i)
-
-/-- [pulse_core::render::validate_peer_labels]:
-    Source: 'crates/pulse-core/src/render.rs', lines 66:0-87:1 -/
-def render.validate_peer_labels
-  (peer_labels : Array types.LabelBuf 6#usize) (count : Std.U8) :
-  Result (core.result.Result Unit types.CoreError)
-  := do
-  if count > types.MAX_GUIDE_PEERS_U8
-  then ok (core.result.Result.Err types.CoreError.RenderBudgetExceeded)
-  else
-    let limit ← lift (UScalar.cast .Usize count)
-    let ok1 ← render.validate_peer_labels_loop peer_labels limit true 0#usize
-    if ok1
-    then ok (core.result.Result.Ok ())
-    else ok (core.result.Result.Err types.CoreError.LabelInvalid)
-
-/-- [pulse_core::types::RenderedGuide]
-    Source: 'crates/pulse-core/src/types.rs', lines 96:0-100:1
-    Visibility: public -/
-structure types.RenderedGuide where
-  buf : Array Std.U8 1024#usize
-  len : Std.U16
-  peer_count : Std.U8
-
-/-- [pulse_core::types::MAX_GUIDE_BYTES]
-    Source: 'crates/pulse-core/src/types.rs', lines 6:0-6:40
-    Visibility: public -/
-@[global_simps, irreducible]
-def types.MAX_GUIDE_BYTES : Std.Usize := 1024#usize
-
-/-- [pulse_core::render::push_byte]:
-    Source: 'crates/pulse-core/src/render.rs', lines 89:0-95:1 -/
-def render.push_byte
-  (dst : types.RenderedGuide) (b : Std.U8) : Result types.RenderedGuide := do
-  let idx ← lift (UScalar.cast .Usize dst.len)
-  if idx < types.MAX_GUIDE_BYTES
-  then
-    let a ← Array.update dst.buf idx b
-    let i ← dst.len + 1#u16
-    ok { dst with buf := a, len := i }
-  else ok dst
-
-/-- [pulse_core::render::push_header]: loop body 0:
-    Source: 'crates/pulse-core/src/render.rs', lines 101:8-104:9 -/
-@[rust_loop_body]
-def render.push_header_loop.body
-  (start : Std.Usize) (a : Array Std.U8 1024#usize) (i : Std.Usize) :
-  Result (ControlFlow ((Array Std.U8 1024#usize) × Std.Usize) (Array Std.U8
-    1024#usize))
-  := do
-  if i < 22#usize
-  then
-    let i1 ← Array.index_usize render.HEADER_BYTES i
-    let i2 ← start + i
-    let a1 ← Array.update a i2 i1
-    let i3 ← i + 1#usize
-    ok (cont (a1, i3))
-  else ok (done a)
-
-/-- [pulse_core::render::push_header]: loop 0:
-    Source: 'crates/pulse-core/src/render.rs', lines 101:8-104:9 -/
-@[rust_loop]
-def render.push_header_loop
-  (a : Array Std.U8 1024#usize) (start : Std.Usize) (i : Std.Usize) :
-  Result (Array Std.U8 1024#usize)
-  := do
-  loop
-    (fun (a1, i1) => render.push_header_loop.body start a1 i1)
-    (a, i)
-
-/-- [pulse_core::render::push_header]:
-    Source: 'crates/pulse-core/src/render.rs', lines 97:0-107:1 -/
-def render.push_header
-  (dst : types.RenderedGuide) : Result types.RenderedGuide := do
-  let start ← lift (UScalar.cast .Usize dst.len)
-  if start <= types.MAX_GUIDE_BYTES
-  then
-    let i ← types.MAX_GUIDE_BYTES - start
-    if i >= 22#usize
-    then
-      let a ← render.push_header_loop dst.buf start 0#usize
-      let i1 ← start + 22#usize
-      let i2 ← lift (UScalar.cast .U16 i1)
-      ok { dst with buf := a, len := i2 }
-    else ok dst
-  else ok dst
-
-/-- [pulse_core::render::push_prefix12]: loop body 0:
-    Source: 'crates/pulse-core/src/render.rs', lines 113:8-116:9 -/
-@[rust_loop_body]
-def render.push_prefix12_loop.body
-  (src : Array Std.U8 12#usize) (start : Std.Usize)
-  (a : Array Std.U8 1024#usize) (i : Std.Usize) :
-  Result (ControlFlow ((Array Std.U8 1024#usize) × Std.Usize) (Array Std.U8
-    1024#usize))
-  := do
-  if i < 12#usize
-  then
-    let i1 ← Array.index_usize src i
-    let i2 ← start + i
-    let a1 ← Array.update a i2 i1
-    let i3 ← i + 1#usize
-    ok (cont (a1, i3))
-  else ok (done a)
-
-/-- [pulse_core::render::push_prefix12]: loop 0:
-    Source: 'crates/pulse-core/src/render.rs', lines 113:8-116:9 -/
-@[rust_loop]
-def render.push_prefix12_loop
-  (a : Array Std.U8 1024#usize) (src : Array Std.U8 12#usize)
-  (start : Std.Usize) (i : Std.Usize) :
-  Result (Array Std.U8 1024#usize)
-  := do
-  loop
-    (fun (a1, i1) => render.push_prefix12_loop.body src start a1 i1)
-    (a, i)
-
-/-- [pulse_core::render::push_prefix12]:
-    Source: 'crates/pulse-core/src/render.rs', lines 109:0-119:1 -/
-def render.push_prefix12
-  (dst : types.RenderedGuide) (src : Array Std.U8 12#usize) :
-  Result types.RenderedGuide
-  := do
-  let start ← lift (UScalar.cast .Usize dst.len)
-  if start <= types.MAX_GUIDE_BYTES
-  then
-    let i ← types.MAX_GUIDE_BYTES - start
-    if i >= 12#usize
-    then
-      let a ← render.push_prefix12_loop dst.buf src start 0#usize
-      let i1 ← start + 12#usize
-      let i2 ← lift (UScalar.cast .U16 i1)
-      ok { dst with buf := a, len := i2 }
-    else ok dst
-  else ok dst
-
-/-- [pulse_core::render::push_more_suffix]: loop body 0:
-    Source: 'crates/pulse-core/src/render.rs', lines 125:8-128:9 -/
-@[rust_loop_body]
-def render.push_more_suffix_loop.body
-  (start : Std.Usize) (a : Array Std.U8 1024#usize) (i : Std.Usize) :
-  Result (ControlFlow ((Array Std.U8 1024#usize) × Std.Usize) (Array Std.U8
-    1024#usize))
-  := do
-  if i < 7#usize
-  then
-    let i1 ← Array.index_usize render.SUFFIX_MORE i
-    let i2 ← start + i
-    let a1 ← Array.update a i2 i1
-    let i3 ← i + 1#usize
-    ok (cont (a1, i3))
-  else ok (done a)
-
-/-- [pulse_core::render::push_more_suffix]: loop 0:
-    Source: 'crates/pulse-core/src/render.rs', lines 125:8-128:9 -/
-@[rust_loop]
-def render.push_more_suffix_loop
-  (a : Array Std.U8 1024#usize) (start : Std.Usize) (i : Std.Usize) :
-  Result (Array Std.U8 1024#usize)
-  := do
-  loop
-    (fun (a1, i1) => render.push_more_suffix_loop.body start a1 i1)
-    (a, i)
-
-/-- [pulse_core::render::push_more_suffix]:
-    Source: 'crates/pulse-core/src/render.rs', lines 121:0-131:1 -/
-def render.push_more_suffix
-  (dst : types.RenderedGuide) : Result types.RenderedGuide := do
-  let start ← lift (UScalar.cast .Usize dst.len)
-  if start <= types.MAX_GUIDE_BYTES
-  then
-    let i ← types.MAX_GUIDE_BYTES - start
-    if i >= 7#usize
-    then
-      let a ← render.push_more_suffix_loop dst.buf start 0#usize
-      let i1 ← start + 7#usize
-      let i2 ← lift (UScalar.cast .U16 i1)
-      ok { dst with buf := a, len := i2 }
-    else ok dst
-  else ok dst
-
-/-- [pulse_core::render::push_label]: loop body 0:
-    Source: 'crates/pulse-core/src/render.rs', lines 138:8-141:9 -/
-@[rust_loop_body]
-def render.push_label_loop.body
-  (a : Array Std.U8 64#usize) (len : Std.Usize) (start : Std.Usize)
-  (a1 : Array Std.U8 1024#usize) (i : Std.Usize) :
-  Result (ControlFlow ((Array Std.U8 1024#usize) × Std.Usize) (Array Std.U8
-    1024#usize))
-  := do
-  if i < len
-  then
-    let i1 ← Array.index_usize a i
-    let i2 ← start + i
-    let a2 ← Array.update a1 i2 i1
-    let i3 ← i + 1#usize
-    ok (cont (a2, i3))
-  else ok (done a1)
-
-/-- [pulse_core::render::push_label]: loop 0:
-    Source: 'crates/pulse-core/src/render.rs', lines 138:8-141:9 -/
-@[rust_loop]
-def render.push_label_loop
-  (a : Array Std.U8 1024#usize) (a1 : Array Std.U8 64#usize) (len : Std.Usize)
-  (start : Std.Usize) (i : Std.Usize) :
-  Result (Array Std.U8 1024#usize)
-  := do
-  loop
-    (fun (a2, i1) => render.push_label_loop.body a1 len start a2 i1)
-    (a, i)
-
-/-- [pulse_core::render::push_label]:
-    Source: 'crates/pulse-core/src/render.rs', lines 133:0-144:1 -/
-def render.push_label
-  (dst : types.RenderedGuide) (label : types.LabelBuf) :
-  Result types.RenderedGuide
-  := do
-  let len ← lift (UScalar.cast .Usize label.len)
-  let start ← lift (UScalar.cast .Usize dst.len)
-  if len <= types.MAX_LABEL_BYTES
-  then
-    if start <= types.MAX_GUIDE_BYTES
-    then
-      let i ← types.MAX_GUIDE_BYTES - start
-      if i >= len
-      then
-        let a ← render.push_label_loop dst.buf label.bytes len start 0#usize
-        let i1 ← start + len
-        let i2 ← lift (UScalar.cast .U16 i1)
-        ok { dst with buf := a, len := i2 }
-      else ok dst
-    else ok dst
-  else ok dst
-
-/-- [pulse_core::render::push_peer_list]: loop body 0:
-    Source: 'crates/pulse-core/src/render.rs', lines 153:4-160:5 -/
-@[rust_loop_body]
-def render.push_peer_list_loop.body
-  (peer_labels : Array types.LabelBuf 6#usize) (limit : Std.Usize)
-  (dst : types.RenderedGuide) (i : Std.Usize) :
-  Result (ControlFlow (types.RenderedGuide × Std.Usize) types.RenderedGuide)
-  := do
-  if i < limit
-  then
-    let dst1 ←
-      if i > 0#usize
-      then
-        do
-        let dst2 ← render.push_byte dst 44#u8
-        render.push_byte dst2 32#u8
-      else ok dst
-    let lb ← Array.index_usize peer_labels i
-    let dst2 ← render.push_label dst1 lb
-    let i1 ← i + 1#usize
-    ok (cont (dst2, i1))
-  else ok (done dst)
-
-/-- [pulse_core::render::push_peer_list]: loop 0:
-    Source: 'crates/pulse-core/src/render.rs', lines 153:4-160:5 -/
-@[rust_loop]
-def render.push_peer_list_loop
-  (dst : types.RenderedGuide) (peer_labels : Array types.LabelBuf 6#usize)
-  (limit : Std.Usize) (i : Std.Usize) :
-  Result types.RenderedGuide
-  := do
-  loop
-    (fun (dst1, i1) => render.push_peer_list_loop.body peer_labels limit dst1
-      i1)
-    (dst, i)
-
-/-- [pulse_core::render::push_peer_list]:
-    Source: 'crates/pulse-core/src/render.rs', lines 146:0-161:1 -/
-def render.push_peer_list
-  (dst : types.RenderedGuide) (peer_labels : Array types.LabelBuf 6#usize)
-  (count : Std.U8) :
-  Result types.RenderedGuide
-  := do
-  let limit ←
-    if count > types.MAX_GUIDE_PEERS_U8
-    then ok (UScalar.cast .Usize types.MAX_GUIDE_PEERS_U8)
-    else ok (UScalar.cast .Usize count)
-  render.push_peer_list_loop dst peer_labels limit 0#usize
-
-/-- [pulse_core::types::ProjectedView]
-    Source: 'crates/pulse-core/src/types.rs', lines 56:0-68:1
-    Visibility: public -/
-structure types.ProjectedView where
-  caller : Std.U8
-  caller_is_guest : Bool
-  supervisor : Std.U8
-  gateway : Std.U8
-  visible_mask : Std.U64
-  peer_mask : Std.U64
-  messageable_mask : Std.U64
-  visible_peer_count : Std.U8
-  peers_truncated : Bool
-  guide_peers : Array Std.U8 6#usize
-  guide_peer_count : Std.U8
+@[global_simps, irreducible] def types.NO_LANDLORD : Std.U8 := 255#u8
 
 /-- [pulse_core::types::NO_SEAT]
-    Source: 'crates/pulse-core/src/types.rs', lines 8:0-8:29
+    Source: 'crates/pulse-core/src/types.rs', lines 10:0-10:29
     Visibility: public -/
 @[global_simps, irreducible] def types.NO_SEAT : Std.U8 := 255#u8
 
-/-- [pulse_core::render::validate_render_inputs]:
-    Source: 'crates/pulse-core/src/render.rs', lines 163:0-188:1 -/
-def render.validate_render_inputs
-  (view : types.ProjectedView) (caller_label : types.LabelBuf)
-  (escalation_label : types.LabelBuf)
-  (peer_labels : Array types.LabelBuf 6#usize) :
-  Result (core.result.Result Bool types.CoreError)
+/-- [pulse_core::landlord::walk_landlord]: loop body 0:
+    Source: 'crates/pulse-core/src/landlord.rs', lines 27:4-57:5 -/
+@[rust_loop_body]
+def landlord.walk_landlord_loop.body
+  (i : Std.U8) (a : Array Std.U8 64#usize) (i1 : Std.U64) (i2 : Std.U64)
+  (landlord_count : Std.U8) (direct_landlords : Array Std.U8 64#usize)
+  (cur : Std.U8) (found_landlord : Std.U8) (source_seat : Std.U8)
+  (status : Std.U8) (steps : Std.U8) :
+  Result (ControlFlow (Std.U8 × Std.U8 × Std.U8 × Std.U8 × Std.U8) (Std.U8
+    × Std.U8 × Std.U8))
   := do
-  if view.guide_peer_count > types.MAX_GUIDE_PEERS_U8
-  then ok (core.result.Result.Err types.CoreError.RenderBudgetExceeded)
-  else
-    if view.caller_is_guest
-    then
-      if view.guide_peer_count != 0#u8
-      then ok (core.result.Result.Err types.CoreError.RenderBudgetExceeded)
-      else
-        if view.peers_truncated
-        then ok (core.result.Result.Err types.CoreError.RenderBudgetExceeded)
-        else
-          let r ← render.validate_label caller_label
-          let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-          match cf with
-          | core.ops.control_flow.ControlFlow.Continue _ =>
-            let has_escalation ←
-              if view.caller_is_guest
-              then ok (view.gateway != types.NO_SEAT)
-              else ok (view.supervisor != types.NO_SEAT)
-            if has_escalation
-            then
-              let r1 ← render.validate_label escalation_label
-              let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
-              match cf1 with
-              | core.ops.control_flow.ControlFlow.Continue _ =>
-                if view.caller_is_guest
-                then ok (core.result.Result.Ok has_escalation)
-                else
-                  let r2 ←
-                    render.validate_peer_labels peer_labels
-                      view.guide_peer_count
-                  let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
-                  match cf2 with
-                  | core.ops.control_flow.ControlFlow.Continue _ =>
-                    ok (core.result.Result.Ok has_escalation)
-                  | core.ops.control_flow.ControlFlow.Break residual =>
-                    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-                      Bool (core.convert.FromSame types.CoreError) residual
-              | core.ops.control_flow.ControlFlow.Break residual =>
-                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-                  Bool (core.convert.FromSame types.CoreError) residual
-            else
-              if view.caller_is_guest
-              then ok (core.result.Result.Ok has_escalation)
-              else
-                let r1 ←
-                  render.validate_peer_labels peer_labels view.guide_peer_count
-                let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
-                match cf1 with
-                | core.ops.control_flow.ControlFlow.Continue _ =>
-                  ok (core.result.Result.Ok has_escalation)
-                | core.ops.control_flow.ControlFlow.Break residual =>
-                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-                    Bool (core.convert.FromSame types.CoreError) residual
-          | core.ops.control_flow.ControlFlow.Break residual =>
-            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-              Bool (core.convert.FromSame types.CoreError) residual
-    else
-      let r ← render.validate_label caller_label
-      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-      match cf with
-      | core.ops.control_flow.ControlFlow.Continue _ =>
-        let has_escalation ←
-          if view.caller_is_guest
-          then ok (view.gateway != types.NO_SEAT)
-          else ok (view.supervisor != types.NO_SEAT)
-        if has_escalation
-        then
-          let r1 ← render.validate_label escalation_label
-          let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
-          match cf1 with
-          | core.ops.control_flow.ControlFlow.Continue _ =>
-            if view.caller_is_guest
-            then ok (core.result.Result.Ok has_escalation)
-            else
-              let r2 ←
-                render.validate_peer_labels peer_labels view.guide_peer_count
-              let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
-              match cf2 with
-              | core.ops.control_flow.ControlFlow.Continue _ =>
-                ok (core.result.Result.Ok has_escalation)
-              | core.ops.control_flow.ControlFlow.Break residual =>
-                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-                  Bool (core.convert.FromSame types.CoreError) residual
-          | core.ops.control_flow.ControlFlow.Break residual =>
-            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-              Bool (core.convert.FromSame types.CoreError) residual
-        else
-          if view.caller_is_guest
-          then ok (core.result.Result.Ok has_escalation)
-          else
-            let r1 ←
-              render.validate_peer_labels peer_labels view.guide_peer_count
-            let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
-            match cf1 with
-            | core.ops.control_flow.ControlFlow.Continue _ =>
-              ok (core.result.Result.Ok has_escalation)
-            | core.ops.control_flow.ControlFlow.Break residual =>
-              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-                Bool (core.convert.FromSame types.CoreError) residual
-      | core.ops.control_flow.ControlFlow.Break residual =>
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-          Bool (core.convert.FromSame types.CoreError) residual
-
-/-- [pulse_core::render::render_guide_block]:
-    Source: 'crates/pulse-core/src/render.rs', lines 191:0-231:1
-    Visibility: public -/
-def render.render_guide_block
-  (view : types.ProjectedView) (caller_label : types.LabelBuf)
-  (escalation_label : types.LabelBuf)
-  (peer_labels : Array types.LabelBuf 6#usize) :
-  Result (core.result.Result types.RenderedGuide types.CoreError)
-  := do
-  let r ←
-    render.validate_render_inputs view caller_label escalation_label
-      peer_labels
-  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-  match cf with
-  | core.ops.control_flow.ControlFlow.Continue val =>
-    let a := Array.repeat 1024#usize 0#u8
-    let out ←
-      render.push_header
-        { buf := a, len := 0#u16, peer_count := view.guide_peer_count }
-    let out1 ← render.push_prefix12 out render.PREFIX_ME
-    let out2 ← render.push_label out1 caller_label
-    let out3 ← render.push_byte out2 10#u8
-    let out4 ←
-      if val
+  if steps < i
+  then
+    let (cur1, found_landlord1, source_seat1, status1) ←
+      if status = 0#u8
       then
         do
-        let out5 ←
-          if view.caller_is_guest
-          then render.push_prefix12 out3 render.PREFIX_GATEWAY
-          else render.push_prefix12 out3 render.PREFIX_SUPERVISOR
-        let out6 ← render.push_label out5 escalation_label
-        render.push_byte out6 10#u8
-      else ok out3
-    if view.caller_is_guest
-    then ok (core.result.Result.Ok out4)
+        let cur_idx ← lift (UScalar.cast .Usize cur)
+        let dl ← Array.index_usize direct_landlords cur_idx
+        if dl != types.NO_LANDLORD
+        then
+          let (i3, i4, i5) ←
+            if dl < landlord_count
+            then ok (dl, cur, 1#u8)
+            else ok (found_landlord, source_seat, 2#u8)
+          ok (cur, i3, i4, i5)
+        else
+          let b ← types.has_bit i1 cur
+          let (i3, i4) ←
+            if b
+            then ok (cur, 3#u8)
+            else
+              do
+              let sup ← Array.index_usize a cur_idx
+              if sup = types.NO_SEAT
+              then ok (cur, 3#u8)
+              else
+                if sup >= i
+                then ok (cur, 4#u8)
+                else
+                  if sup = cur
+                  then ok (cur, 5#u8)
+                  else
+                    let b1 ← types.has_bit i2 sup
+                    if b1
+                    then ok (cur, 6#u8)
+                    else ok (sup, status)
+          ok (i3, found_landlord, source_seat, i4)
+      else ok (cur, found_landlord, source_seat, status)
+    let steps1 ← steps + 1#u8
+    ok (cont (cur1, found_landlord1, source_seat1, status1, steps1))
+  else ok (done (found_landlord, source_seat, status))
+
+/-- [pulse_core::landlord::walk_landlord]: loop 0:
+    Source: 'crates/pulse-core/src/landlord.rs', lines 27:4-57:5 -/
+@[rust_loop]
+def landlord.walk_landlord_loop
+  (i : Std.U8) (a : Array Std.U8 64#usize) (i1 : Std.U64) (i2 : Std.U64)
+  (landlord_count : Std.U8) (direct_landlords : Array Std.U8 64#usize)
+  (cur : Std.U8) (found_landlord : Std.U8) (source_seat : Std.U8)
+  (status : Std.U8) (steps : Std.U8) :
+  Result (Std.U8 × Std.U8 × Std.U8)
+  := do
+  loop
+    (fun (cur1, found_landlord1, source_seat1, status1, steps1) =>
+      landlord.walk_landlord_loop.body i a i1 i2 landlord_count
+      direct_landlords cur1 found_landlord1 source_seat1 status1 steps1)
+    (cur, found_landlord, source_seat, status, steps)
+
+/-- [pulse_core::landlord::walk_landlord]:
+    Source: 'crates/pulse-core/src/landlord.rs', lines 10:0-77:1 -/
+def landlord.walk_landlord
+  (g : types.PolicyGraph) (landlord_count : Std.U8)
+  (direct_landlords : Array Std.U8 64#usize) (seat : Std.U8) :
+  Result (core.result.Result types.LandlordResolution types.CoreError)
+  := do
+  if g.seat_count = 0#u8
+  then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
+  else
+    if g.seat_count > types.MAX_LANDLORDS_U8
+    then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
     else
-      if view.guide_peer_count > 0#u8
-      then
-        let out5 ← render.push_prefix12 out4 render.PREFIX_PEERS
-        let out6 ←
-          render.push_peer_list out5 peer_labels view.guide_peer_count
-        let out7 ←
-          if view.peers_truncated
-          then render.push_more_suffix out6
-          else ok out6
-        let out8 ← render.push_byte out7 10#u8
-        ok (core.result.Result.Ok out8)
-      else ok (core.result.Result.Ok out4)
-  | core.ops.control_flow.ControlFlow.Break residual =>
-    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-      types.RenderedGuide (core.convert.FromSame types.CoreError) residual
-
-/-- [pulse_core::types::MAX_SEATS_U8]
-    Source: 'crates/pulse-core/src/types.rs', lines 10:0-10:39 -/
-@[global_simps, irreducible] def types.MAX_SEATS_U8 : Std.U8 := 64#u8
-
-/-- [pulse_core::types::has_bit]:
-    Source: 'crates/pulse-core/src/types.rs', lines 110:0-116:1 -/
-def types.has_bit (mask : Std.U64) (idx : Std.U8) : Result Bool := do
-  if idx >= types.MAX_SEATS_U8
-  then ok false
-  else let i ← mask >>> idx
-       let i1 ← lift (i &&& 1#u64)
-       ok (i1 != 0#u64)
-
-/-- [pulse_core::types::PolicyGraph]
-    Source: 'crates/pulse-core/src/types.rs', lines 43:0-52:1
-    Visibility: public -/
-structure types.PolicyGraph where
-  seat_count : Std.U8
-  supervisors : Array Std.U8 64#usize
-  is_guest : Std.U64
-  is_gateway : Std.U64
-  observe_grants : Array Std.U64 64#usize
-  message_grants : Array Std.U64 64#usize
-  gateway_target : Array Std.U8 64#usize
-  revoked_mask : Std.U64
+      if seat >= g.seat_count
+      then ok (core.result.Result.Err types.CoreError.CallerUnknown)
+      else
+        let (found_landlord, source_seat, status) ←
+          landlord.walk_landlord_loop g.seat_count g.supervisors g.is_guest
+            g.revoked_mask landlord_count direct_landlords seat
+            types.NO_LANDLORD types.NO_SEAT 0#u8 0#u8
+        if status = 1#u8
+        then
+          ok (core.result.Result.Ok
+            {
+              landlord := found_landlord,
+              source_seat,
+              inherited := (source_seat != seat)
+            })
+        else
+          if status = 2#u8
+          then ok (core.result.Result.Err types.CoreError.LandlordUnknown)
+          else
+            if status = 3#u8
+            then ok (core.result.Result.Err types.CoreError.LandlordMissing)
+            else
+              if status = 4#u8
+              then
+                ok (core.result.Result.Err types.CoreError.InvalidSupervisor)
+              else
+                if status = 5#u8
+                then
+                  ok (core.result.Result.Err types.CoreError.SelfSupervision)
+                else
+                  if status = 6#u8
+                  then
+                    ok (core.result.Result.Err
+                      types.CoreError.SupervisorNotAuthorized)
+                  else
+                    ok (core.result.Result.Err
+                      types.CoreError.SupervisionCycle)
 
 /-- [pulse_core::types::check_caller]:
-    Source: 'crates/pulse-core/src/types.rs', lines 128:0-138:1 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 150:0-160:1 -/
 def types.check_caller
   (g : types.PolicyGraph) (caller : Std.U8) :
   Result (core.result.Result Unit types.CoreError)
@@ -775,13 +231,185 @@ def types.check_caller
         then ok (core.result.Result.Err types.CoreError.Revoked)
         else ok (core.result.Result.Ok ())
 
+/-- [pulse_core::landlord::resolve_effective_landlord]:
+    Source: 'crates/pulse-core/src/landlord.rs', lines 82:0-93:1
+    Visibility: public -/
+def landlord.resolve_effective_landlord
+  (g : types.PolicyGraph) (landlord_count : Std.U8)
+  (direct_landlords : Array Std.U8 64#usize) (seat : Std.U8) :
+  Result (core.result.Result types.LandlordResolution types.CoreError)
+  := do
+  let r ← types.check_caller g seat
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue _ =>
+    if landlord_count > types.MAX_LANDLORDS_U8
+    then ok (core.result.Result.Err types.CoreError.PolicyCorrupt)
+    else landlord.walk_landlord g landlord_count direct_landlords seat
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      types.LandlordResolution (core.convert.FromSame types.CoreError) residual
+
+/-- [pulse_core::types::MAX_SEATS]
+    Source: 'crates/pulse-core/src/types.rs', lines 4:0-4:32
+    Visibility: public -/
+@[global_simps, irreducible] def types.MAX_SEATS : Std.Usize := 64#usize
+
+/-- [pulse_core::landlord::check_direct_landlord_table]: loop body 0:
+    Source: 'crates/pulse-core/src/landlord.rs', lines 109:4-121:5 -/
+@[rust_loop_body]
+def landlord.check_direct_landlord_table_loop.body
+  (landlord_count : Std.U8) (direct_landlords : Array Std.U8 64#usize)
+  (count : Std.Usize) (err_code : Std.U8) (i : Std.Usize) :
+  Result (ControlFlow (Std.U8 × Std.Usize) Std.U8)
+  := do
+  if i < types.MAX_SEATS
+  then
+    let err_code1 ←
+      if err_code = 0#u8
+      then
+        do
+        let dl ← Array.index_usize direct_landlords i
+        if i < count
+        then
+          if dl != types.NO_LANDLORD
+          then if dl >= landlord_count
+               then ok 1#u8
+               else ok err_code
+          else ok err_code
+        else if dl != types.NO_LANDLORD
+             then ok 2#u8
+             else ok err_code
+      else ok err_code
+    let i1 ← i + 1#usize
+    ok (cont (err_code1, i1))
+  else ok (done err_code)
+
+/-- [pulse_core::landlord::check_direct_landlord_table]: loop 0:
+    Source: 'crates/pulse-core/src/landlord.rs', lines 109:4-121:5 -/
+@[rust_loop]
+def landlord.check_direct_landlord_table_loop
+  (landlord_count : Std.U8) (direct_landlords : Array Std.U8 64#usize)
+  (count : Std.Usize) (err_code : Std.U8) (i : Std.Usize) :
+  Result Std.U8
+  := do
+  loop
+    (fun (err_code1, i1) => landlord.check_direct_landlord_table_loop.body
+      landlord_count direct_landlords count err_code1 i1)
+    (err_code, i)
+
+/-- [pulse_core::landlord::check_direct_landlord_table]:
+    Source: 'crates/pulse-core/src/landlord.rs', lines 95:0-129:1 -/
+def landlord.check_direct_landlord_table
+  (seat_count : Std.U8) (landlord_count : Std.U8)
+  (direct_landlords : Array Std.U8 64#usize) :
+  Result (core.result.Result Unit types.CoreError)
+  := do
+  if seat_count = 0#u8
+  then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
+  else
+    if seat_count > types.MAX_LANDLORDS_U8
+    then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
+    else
+      if landlord_count > types.MAX_LANDLORDS_U8
+      then ok (core.result.Result.Err types.CoreError.PolicyCorrupt)
+      else
+        let count ← lift (UScalar.cast .Usize seat_count)
+        let err_code ←
+          landlord.check_direct_landlord_table_loop landlord_count
+            direct_landlords count 0#u8 0#usize
+        if err_code = 1#u8
+        then ok (core.result.Result.Err types.CoreError.LandlordUnknown)
+        else
+          if err_code = 2#u8
+          then ok (core.result.Result.Err types.CoreError.PolicyCorrupt)
+          else ok (core.result.Result.Ok ())
+
+/-- [pulse_core::landlord::check_all_active_landlords]: loop body 0:
+    Source: 'crates/pulse-core/src/landlord.rs', lines 143:4-154:5 -/
+@[rust_loop_body]
+def landlord.check_all_active_landlords_loop.body
+  (i : Std.U8) (a : Array Std.U8 64#usize) (i1 : Std.U64) (i2 : Std.U64)
+  (a1 : Array Std.U64 64#usize) (a2 : Array Std.U64 64#usize)
+  (a3 : Array Std.U8 64#usize) (i3 : Std.U64) (landlord_count : Std.U8)
+  (direct_landlords : Array Std.U8 64#usize) (count : Std.Usize)
+  (first_err : core.result.Result Unit types.CoreError) (i4 : Std.Usize) :
+  Result (ControlFlow ((core.result.Result Unit types.CoreError) × Std.Usize)
+    (core.result.Result Unit types.CoreError))
+  := do
+  if i4 < count
+  then
+    let first_err1 ←
+      match first_err with
+      | core.result.Result.Ok _ =>
+        do
+        let seat ← lift (UScalar.cast .U8 i4)
+        let b ← types.has_bit i3 seat
+        if b
+        then ok (core.result.Result.Ok ())
+        else
+          let r ←
+            landlord.resolve_effective_landlord
+              {
+                seat_count := i,
+                supervisors := a,
+                is_guest := i1,
+                is_gateway := i2,
+                observe_grants := a1,
+                message_grants := a2,
+                gateway_target := a3,
+                revoked_mask := i3
+              } landlord_count direct_landlords seat
+          match r with
+          | core.result.Result.Ok _ => ok (core.result.Result.Ok ())
+          | core.result.Result.Err e => ok (core.result.Result.Err e)
+      | core.result.Result.Err _ => ok first_err
+    let i5 ← i4 + 1#usize
+    ok (cont (first_err1, i5))
+  else ok (done first_err)
+
+/-- [pulse_core::landlord::check_all_active_landlords]: loop 0:
+    Source: 'crates/pulse-core/src/landlord.rs', lines 143:4-154:5 -/
+@[rust_loop]
+def landlord.check_all_active_landlords_loop
+  (i : Std.U8) (a : Array Std.U8 64#usize) (i1 : Std.U64) (i2 : Std.U64)
+  (a1 : Array Std.U64 64#usize) (a2 : Array Std.U64 64#usize)
+  (a3 : Array Std.U8 64#usize) (i3 : Std.U64) (landlord_count : Std.U8)
+  (direct_landlords : Array Std.U8 64#usize) (count : Std.Usize)
+  (first_err : core.result.Result Unit types.CoreError) (i4 : Std.Usize) :
+  Result (core.result.Result Unit types.CoreError)
+  := do
+  loop
+    (fun (first_err1, i5) => landlord.check_all_active_landlords_loop.body i a
+      i1 i2 a1 a2 a3 i3 landlord_count direct_landlords count first_err1 i5)
+    (first_err, i4)
+
+/-- [pulse_core::landlord::check_all_active_landlords]:
+    Source: 'crates/pulse-core/src/landlord.rs', lines 132:0-156:1 -/
+def landlord.check_all_active_landlords
+  (g : types.PolicyGraph) (landlord_count : Std.U8)
+  (direct_landlords : Array Std.U8 64#usize) :
+  Result (core.result.Result Unit types.CoreError)
+  := do
+  if g.seat_count = 0#u8
+  then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
+  else
+    if g.seat_count > types.MAX_LANDLORDS_U8
+    then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
+    else
+      let count ← lift (UScalar.cast .Usize g.seat_count)
+      landlord.check_all_active_landlords_loop g.seat_count g.supervisors
+        g.is_guest g.is_gateway g.observe_grants g.message_grants
+        g.gateway_target g.revoked_mask landlord_count direct_landlords count
+        (core.result.Result.Ok ()) 0#usize
+
 /-- [pulse_core::types::MAX_U64]
-    Source: 'crates/pulse-core/src/types.rs', lines 12:0-12:54 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 16:0-16:54 -/
 @[global_simps, irreducible]
 def types.MAX_U64 : Std.U64 := 18446744073709551615#u64
 
 /-- [pulse_core::types::valid_seat_mask]:
-    Source: 'crates/pulse-core/src/types.rs', lines 118:0-126:1 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 140:0-148:1 -/
 def types.valid_seat_mask (count : Std.U8) : Result Std.U64 := do
   if count = 0#u8
   then ok 0#u64
@@ -791,254 +419,323 @@ def types.valid_seat_mask (count : Std.U8) : Result Std.U64 := do
     else let i ← 1#u64 <<< count
          i - 1#u64
 
+/-- [pulse_core::supervision::check_supervisor_auth]: loop body 0:
+    Source: 'crates/pulse-core/src/supervision.rs', lines 206:4-219:5 -/
+@[rust_loop_body]
+def supervision.check_supervisor_auth_loop.body
+  (a : Array Std.U8 64#usize) (i : Std.U64) (a1 : Array Std.U64 64#usize)
+  (a2 : Array Std.U64 64#usize) (i1 : Std.U64) (count : Std.Usize) (ok1 : Bool)
+  (i2 : Std.Usize) :
+  Result (ControlFlow (Bool × Std.Usize) Bool)
+  := do
+  if i2 < count
+  then
+    let seat ← lift (UScalar.cast .U8 i2)
+    let b ← types.has_bit i1 seat
+    let ok2 ←
+      if b
+      then ok ok1
+      else
+        do
+        let b1 ← types.has_bit i seat
+        if b1
+        then ok ok1
+        else
+          let p ← Array.index_usize a i2
+          if p != types.NO_SEAT
+          then
+            let b2 ← types.has_bit i1 p
+            if b2
+            then ok false
+            else
+              let i3 ← Array.index_usize a1 i2
+              let b3 ← types.has_bit i3 p
+              if b3
+              then
+                let i4 ← Array.index_usize a2 i2
+                let b4 ← types.has_bit i4 p
+                if b4
+                then ok ok1
+                else ok false
+              else ok false
+          else ok ok1
+    let i3 ← i2 + 1#usize
+    ok (cont (ok2, i3))
+  else ok (done ok1)
+
+/-- [pulse_core::supervision::check_supervisor_auth]: loop 0:
+    Source: 'crates/pulse-core/src/supervision.rs', lines 206:4-219:5 -/
+@[rust_loop]
+def supervision.check_supervisor_auth_loop
+  (a : Array Std.U8 64#usize) (i : Std.U64) (a1 : Array Std.U64 64#usize)
+  (a2 : Array Std.U64 64#usize) (i1 : Std.U64) (count : Std.Usize) (ok1 : Bool)
+  (i2 : Std.Usize) :
+  Result Bool
+  := do
+  loop
+    (fun (ok2, i3) => supervision.check_supervisor_auth_loop.body a i a1 a2 i1
+      count ok2 i3)
+    (ok1, i2)
+
+/-- [pulse_core::supervision::check_supervisor_auth]:
+    Source: 'crates/pulse-core/src/supervision.rs', lines 199:0-225:1 -/
+def supervision.check_supervisor_auth
+  (g : types.PolicyGraph) :
+  Result (core.result.Result Unit types.CoreError)
+  := do
+  if g.seat_count = 0#u8
+  then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
+  else
+    if g.seat_count > types.MAX_SEATS_U8
+    then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
+    else
+      let count ← lift (UScalar.cast .Usize g.seat_count)
+      let ok1 ←
+        supervision.check_supervisor_auth_loop g.supervisors g.is_guest
+          g.observe_grants g.message_grants g.revoked_mask count true 0#usize
+      if ok1
+      then ok (core.result.Result.Ok ())
+      else ok (core.result.Result.Err types.CoreError.SupervisorNotAuthorized)
+
 /-- [pulse_core::types::bit_of]:
-    Source: 'crates/pulse-core/src/types.rs', lines 102:0-108:1 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 124:0-130:1 -/
 def types.bit_of (idx : Std.U8) : Result Std.U64 := do
   if idx >= types.MAX_SEATS_U8
   then ok 0#u64
   else 1#u64 <<< idx
 
-/-- [pulse_core::visibility::effective_observe_mask]:
-    Source: 'crates/pulse-core/src/visibility.rs', lines 13:0-33:1
-    Visibility: public -/
-def visibility.effective_observe_mask
-  (g : types.PolicyGraph) (caller : Std.U8) :
-  Result (core.result.Result Std.U64 types.CoreError)
+/-- [pulse_core::supervision::check_guest_rules]: loop body 0:
+    Source: 'crates/pulse-core/src/supervision.rs', lines 165:4-191:5 -/
+@[rust_loop_body]
+def supervision.check_guest_rules_loop.body
+  (i : Std.U8) (a : Array Std.U8 64#usize) (i1 : Std.U64) (i2 : Std.U64)
+  (a1 : Array Std.U64 64#usize) (a2 : Array Std.U64 64#usize)
+  (a3 : Array Std.U8 64#usize) (i3 : Std.U64) (count : Std.Usize) (ok1 : Bool)
+  (i4 : Std.Usize) :
+  Result (ControlFlow (Bool × Std.Usize) Bool)
   := do
-  let r ← types.check_caller g caller
-  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-  match cf with
-  | core.ops.control_flow.ControlFlow.Continue _ =>
-    let i ← types.valid_seat_mask g.seat_count
-    let i1 ← lift (~~~ g.revoked_mask)
-    let active ← lift (i &&& i1)
-    let self_bit ← types.bit_of caller
-    let caller_idx ← lift (UScalar.cast .Usize caller)
-    let b ← types.has_bit g.is_guest caller
-    if b
-    then
-      let gw ← Array.index_usize g.gateway_target caller_idx
-      if gw < g.seat_count
+  if i4 < count
+  then
+    let seat ← lift (UScalar.cast .U8 i4)
+    let sup ← Array.index_usize a i4
+    let ok2 ←
+      if sup != types.NO_SEAT
+      then do
+           let b ← types.has_bit i1 sup
+           if b
+           then ok false
+           else ok ok1
+      else ok ok1
+    let b ← types.has_bit i1 seat
+    let ok3 ←
+      if b
       then
-        if gw != caller
+        do
+        let gw ← Array.index_usize a3 i4
+        let gw_bit ← types.bit_of gw
+        let b1 ← types.has_bit i3 seat
+        if b1
         then
-          let b1 ← types.has_bit g.is_gateway gw
-          if b1
-          then
-            let b2 ← types.has_bit active gw
-            if b2
-            then
-              let i2 ← Array.index_usize g.observe_grants caller_idx
-              let b3 ← types.has_bit i2 gw
-              if b3
-              then
-                let i3 ← types.bit_of gw
-                let i4 ← lift (self_bit ||| i3)
-                ok (core.result.Result.Ok i4)
-              else ok (core.result.Result.Ok self_bit)
-            else ok (core.result.Result.Ok self_bit)
-          else ok (core.result.Result.Ok self_bit)
-        else ok (core.result.Result.Ok self_bit)
-      else ok (core.result.Result.Ok self_bit)
-    else
-      let i2 ← Array.index_usize g.observe_grants caller_idx
-      let i3 ← lift (i2 &&& active)
-      let i4 ← lift (i3 ||| self_bit)
-      ok (core.result.Result.Ok i4)
-  | core.ops.control_flow.ControlFlow.Break residual =>
-    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-      Std.U64 (core.convert.FromSame types.CoreError) residual
-
-/-- [pulse_core::routing::effective_message_mask]:
-    Source: 'crates/pulse-core/src/routing.rs', lines 10:0-14:1
-    Visibility: public -/
-def routing.effective_message_mask
-  (g : types.PolicyGraph) (caller : Std.U8) :
-  Result (core.result.Result Std.U64 types.CoreError)
-  := do
-  let r ← visibility.effective_observe_mask g caller
-  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-  match cf with
-  | core.ops.control_flow.ControlFlow.Continue val =>
-    let caller_idx ← lift (UScalar.cast .Usize caller)
-    let i ← Array.index_usize g.message_grants caller_idx
-    let i1 ← lift (val &&& i)
-    let i2 ← types.bit_of caller
-    let i3 ← lift (~~~ i2)
-    let i4 ← lift (i1 &&& i3)
-    ok (core.result.Result.Ok i4)
-  | core.ops.control_flow.ControlFlow.Break residual =>
-    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-      Std.U64 (core.convert.FromSame types.CoreError) residual
-
-/-- [pulse_core::types::RouteMode]
-    Source: 'crates/pulse-core/src/types.rs', lines 35:0-39:1
-    Visibility: public -/
-@[discriminant isize]
-inductive types.RouteMode where
-| AskSupervisor : types.RouteMode
-| AskPeer : types.RouteMode
-| GatewayOnly : types.RouteMode
-
-/-- [pulse_core::types::RouteDecision]
-    Source: 'crates/pulse-core/src/types.rs', lines 81:0-85:1
-    Visibility: public -/
-structure types.RouteDecision where
-  caller : Std.U8
-  target : Std.U8
-  mode : types.RouteMode
-
-/-- [pulse_core::routing::check_route]:
-    Source: 'crates/pulse-core/src/routing.rs', lines 17:0-42:1
-    Visibility: public -/
-def routing.check_route
-  (g : types.PolicyGraph) (caller : Std.U8) (target : Std.U8) :
-  Result (core.result.Result types.RouteDecision types.CoreError)
-  := do
-  let r ← visibility.effective_observe_mask g caller
-  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-  match cf with
-  | core.ops.control_flow.ControlFlow.Continue val =>
-    let r1 ← routing.effective_message_mask g caller
-    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
-    match cf1 with
-    | core.ops.control_flow.ControlFlow.Continue val1 =>
-      if target = caller
-      then ok (core.result.Result.Err types.CoreError.AccessDenied)
-      else
-        if target >= g.seat_count
-        then ok (core.result.Result.Err types.CoreError.AccessDenied)
+          let i5 ← Array.index_usize a1 i4
+          let i6 ← lift (~~~ gw_bit)
+          let i7 ← lift (i5 &&& i6)
+          if i7 != 0#u64
+          then ok false
+          else
+            let i8 ← Array.index_usize a2 i4
+            let i9 ← lift (~~~ gw_bit)
+            let i10 ← lift (i8 &&& i9)
+            if i10 != 0#u64
+            then ok false
+            else ok ok2
         else
-          let b ← types.has_bit val target
-          if b
-          then
-            let b1 ← types.has_bit val1 target
-            if b1
-            then
-              let b2 ← types.has_bit g.is_guest caller
+          if gw >= i
+          then ok false
+          else
+            if gw = seat
+            then ok false
+            else
+              let b2 ← types.has_bit i2 gw
               if b2
               then
-                ok (core.result.Result.Ok
-                  { caller, target, mode := types.RouteMode.GatewayOnly })
-              else
-                let i ← lift (UScalar.cast .Usize caller)
-                let i1 ← Array.index_usize g.supervisors i
-                if target = i1
-                then
-                  ok (core.result.Result.Ok
-                    { caller, target, mode := types.RouteMode.AskSupervisor })
+                let b3 ← types.has_bit i3 gw
+                if b3
+                then ok false
                 else
-                  ok (core.result.Result.Ok
-                    { caller, target, mode := types.RouteMode.AskPeer })
-            else ok (core.result.Result.Err types.CoreError.RouteDenied)
-          else ok (core.result.Result.Err types.CoreError.AccessDenied)
-    | core.ops.control_flow.ControlFlow.Break residual =>
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-        types.RouteDecision (core.convert.FromSame types.CoreError) residual
-  | core.ops.control_flow.ControlFlow.Break residual =>
-    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-      types.RouteDecision (core.convert.FromSame types.CoreError) residual
+                  let i5 ← Array.index_usize a1 i4
+                  if i5 != gw_bit
+                  then ok false
+                  else
+                    let i6 ← Array.index_usize a2 i4
+                    if i6 != gw_bit
+                    then ok false
+                    else ok ok2
+              else ok false
+      else
+        do
+        let i5 ← Array.index_usize a3 i4
+        if i5 != types.NO_SEAT
+        then ok false
+        else ok ok2
+    let i5 ← i4 + 1#usize
+    ok (cont (ok3, i5))
+  else ok (done ok1)
 
-/-- [pulse_core::routing::check_local_route]:
-    Source: 'crates/pulse-core/src/routing.rs', lines 45:0-70:1
-    Visibility: public -/
-def routing.check_local_route
-  (caller_is_guest : Bool) (target_is_self : Bool)
-  (target_matches_gateway : Bool) (target_is_supervisor : Bool)
-  (target_observed : Bool) (target_messageable : Bool) :
-  Result (core.result.Result types.RouteMode types.CoreError)
+/-- [pulse_core::supervision::check_guest_rules]: loop 0:
+    Source: 'crates/pulse-core/src/supervision.rs', lines 165:4-191:5 -/
+@[rust_loop]
+def supervision.check_guest_rules_loop
+  (i : Std.U8) (a : Array Std.U8 64#usize) (i1 : Std.U64) (i2 : Std.U64)
+  (a1 : Array Std.U64 64#usize) (a2 : Array Std.U64 64#usize)
+  (a3 : Array Std.U8 64#usize) (i3 : Std.U64) (count : Std.Usize) (ok1 : Bool)
+  (i4 : Std.Usize) :
+  Result Bool
   := do
-  if target_is_self
-  then ok (core.result.Result.Err types.CoreError.AccessDenied)
-  else
-    if caller_is_guest
-    then
-      if target_matches_gateway
-      then
-        if target_observed
-        then
-          if target_messageable
-          then ok (core.result.Result.Ok types.RouteMode.GatewayOnly)
-          else ok (core.result.Result.Err types.CoreError.AccessDenied)
-        else ok (core.result.Result.Err types.CoreError.AccessDenied)
-      else ok (core.result.Result.Err types.CoreError.AccessDenied)
-    else
-      if target_observed
-      then
-        if target_messageable
-        then
-          if target_is_supervisor
-          then ok (core.result.Result.Ok types.RouteMode.AskSupervisor)
-          else ok (core.result.Result.Ok types.RouteMode.AskPeer)
-        else ok (core.result.Result.Err types.CoreError.RouteDenied)
-      else ok (core.result.Result.Err types.CoreError.AccessDenied)
+  loop
+    (fun (ok2, i5) => supervision.check_guest_rules_loop.body i a i1 i2 a1 a2
+      a3 i3 count ok2 i5)
+    (ok1, i4)
 
-/-- [pulse_core::supervision::check_supervisor_bounds]: loop body 0:
-    Source: 'crates/pulse-core/src/supervision.rs', lines 19:4-30:5 -/
+/-- [pulse_core::supervision::check_guest_rules]:
+    Source: 'crates/pulse-core/src/supervision.rs', lines 155:0-197:1 -/
+def supervision.check_guest_rules
+  (g : types.PolicyGraph) :
+  Result (core.result.Result Unit types.CoreError)
+  := do
+  if g.seat_count = 0#u8
+  then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
+  else
+    if g.seat_count > types.MAX_SEATS_U8
+    then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
+    else
+      let i ← lift (g.is_guest &&& g.is_gateway)
+      if i != 0#u64
+      then
+        ok (core.result.Result.Err types.CoreError.GuestDirectGrantForbidden)
+      else
+        let count ← lift (UScalar.cast .Usize g.seat_count)
+        let ok1 ←
+          supervision.check_guest_rules_loop g.seat_count g.supervisors
+            g.is_guest g.is_gateway g.observe_grants g.message_grants
+            g.gateway_target g.revoked_mask count true 0#usize
+        if ok1
+        then ok (core.result.Result.Ok ())
+        else
+          ok (core.result.Result.Err types.CoreError.GuestDirectGrantForbidden)
+
+/-- [pulse_core::supervision::check_message_implies_observe]: loop body 0:
+    Source: 'crates/pulse-core/src/supervision.rs', lines 142:4-147:5 -/
 @[rust_loop_body]
-def supervision.check_supervisor_bounds_loop.body
-  (seat_count : Std.U8) (supervisors : Array Std.U8 64#usize)
-  (count : Std.Usize) (err_code : Std.U8) (i : Std.Usize) :
-  Result (ControlFlow (Std.U8 × Std.Usize) Std.U8)
+def supervision.check_message_implies_observe_loop.body
+  (a : Array Std.U64 64#usize) (a1 : Array Std.U64 64#usize)
+  (count : Std.Usize) (ok1 : Bool) (i : Std.Usize) :
+  Result (ControlFlow (Bool × Std.Usize) Bool)
   := do
   if i < count
   then
-    let err_code1 ←
-      if err_code = 0#u8
-      then
-        do
-        let seat ← lift (UScalar.cast .U8 i)
-        let sup ← Array.index_usize supervisors i
-        if sup != types.NO_SEAT
-        then
-          if sup >= seat_count
-          then ok 1#u8
-          else if sup = seat
-               then ok 2#u8
-               else ok err_code
-        else if sup = seat
-             then ok 2#u8
-             else ok err_code
-      else ok err_code
-    let i1 ← i + 1#usize
-    ok (cont (err_code1, i1))
-  else ok (done err_code)
+    let i1 ← Array.index_usize a1 i
+    let i2 ← Array.index_usize a i
+    let i3 ← lift (~~~ i2)
+    let i4 ← lift (i1 &&& i3)
+    let ok2 ← if i4 != 0#u64
+                then ok false
+                else ok ok1
+    let i5 ← i + 1#usize
+    ok (cont (ok2, i5))
+  else ok (done ok1)
 
-/-- [pulse_core::supervision::check_supervisor_bounds]: loop 0:
-    Source: 'crates/pulse-core/src/supervision.rs', lines 19:4-30:5 -/
+/-- [pulse_core::supervision::check_message_implies_observe]: loop 0:
+    Source: 'crates/pulse-core/src/supervision.rs', lines 142:4-147:5 -/
 @[rust_loop]
-def supervision.check_supervisor_bounds_loop
-  (seat_count : Std.U8) (supervisors : Array Std.U8 64#usize)
-  (count : Std.Usize) (err_code : Std.U8) (i : Std.Usize) :
-  Result Std.U8
+def supervision.check_message_implies_observe_loop
+  (a : Array Std.U64 64#usize) (a1 : Array Std.U64 64#usize)
+  (count : Std.Usize) (ok1 : Bool) (i : Std.Usize) :
+  Result Bool
   := do
   loop
-    (fun (err_code1, i1) => supervision.check_supervisor_bounds_loop.body
-      seat_count supervisors count err_code1 i1)
-    (err_code, i)
+    (fun (ok2, i1) => supervision.check_message_implies_observe_loop.body a a1
+      count ok2 i1)
+    (ok1, i)
 
-/-- [pulse_core::supervision::check_supervisor_bounds]:
-    Source: 'crates/pulse-core/src/supervision.rs', lines 9:0-38:1 -/
-def supervision.check_supervisor_bounds
-  (seat_count : Std.U8) (supervisors : Array Std.U8 64#usize) :
+/-- [pulse_core::supervision::check_message_implies_observe]:
+    Source: 'crates/pulse-core/src/supervision.rs', lines 135:0-153:1 -/
+def supervision.check_message_implies_observe
+  (g : types.PolicyGraph) :
   Result (core.result.Result Unit types.CoreError)
   := do
-  if seat_count = 0#u8
+  if g.seat_count = 0#u8
   then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
   else
-    if seat_count > types.MAX_SEATS_U8
+    if g.seat_count > types.MAX_SEATS_U8
     then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
     else
-      let count ← lift (UScalar.cast .Usize seat_count)
-      let err_code ←
-        supervision.check_supervisor_bounds_loop seat_count supervisors count
-          0#u8 0#usize
-      if err_code = 1#u8
-      then ok (core.result.Result.Err types.CoreError.InvalidSupervisor)
+      let count ← lift (UScalar.cast .Usize g.seat_count)
+      let ok1 ←
+        supervision.check_message_implies_observe_loop g.observe_grants
+          g.message_grants count true 0#usize
+      if ok1
+      then ok (core.result.Result.Ok ())
+      else ok (core.result.Result.Err types.CoreError.MessageWithoutObserve)
+
+/-- [pulse_core::supervision::check_grant_bounds]: loop body 0:
+    Source: 'crates/pulse-core/src/supervision.rs', lines 122:4-127:5 -/
+@[rust_loop_body]
+def supervision.check_grant_bounds_loop.body
+  (a : Array Std.U64 64#usize) (a1 : Array Std.U64 64#usize)
+  (invalid : Std.U64) (count : Std.Usize) (ok1 : Bool) (i : Std.Usize) :
+  Result (ControlFlow (Bool × Std.Usize) Bool)
+  := do
+  if i < count
+  then
+    let i1 ← Array.index_usize a i
+    let i2 ← lift (i1 &&& invalid)
+    let ok2 ←
+      if i2 != 0#u64
+      then ok false
       else
-        if err_code = 2#u8
-        then ok (core.result.Result.Err types.CoreError.SelfSupervision)
-        else ok (core.result.Result.Ok ())
+        do
+        let i3 ← Array.index_usize a1 i
+        let i4 ← lift (i3 &&& invalid)
+        if i4 != 0#u64
+        then ok false
+        else ok ok1
+    let i3 ← i + 1#usize
+    ok (cont (ok2, i3))
+  else ok (done ok1)
+
+/-- [pulse_core::supervision::check_grant_bounds]: loop 0:
+    Source: 'crates/pulse-core/src/supervision.rs', lines 122:4-127:5 -/
+@[rust_loop]
+def supervision.check_grant_bounds_loop
+  (a : Array Std.U64 64#usize) (a1 : Array Std.U64 64#usize)
+  (invalid : Std.U64) (count : Std.Usize) (ok1 : Bool) (i : Std.Usize) :
+  Result Bool
+  := do
+  loop
+    (fun (ok2, i1) => supervision.check_grant_bounds_loop.body a a1 invalid
+      count ok2 i1)
+    (ok1, i)
+
+/-- [pulse_core::supervision::check_grant_bounds]:
+    Source: 'crates/pulse-core/src/supervision.rs', lines 114:0-133:1 -/
+def supervision.check_grant_bounds
+  (g : types.PolicyGraph) (valid : Std.U64) :
+  Result (core.result.Result Unit types.CoreError)
+  := do
+  if g.seat_count = 0#u8
+  then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
+  else
+    if g.seat_count > types.MAX_SEATS_U8
+    then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
+    else
+      let invalid ← lift (~~~ valid)
+      let count ← lift (UScalar.cast .Usize g.seat_count)
+      let ok1 ←
+        supervision.check_grant_bounds_loop g.observe_grants g.message_grants
+          invalid count true 0#usize
+      if ok1
+      then ok (core.result.Result.Ok ())
+      else ok (core.result.Result.Err types.CoreError.PolicyCorrupt)
 
 /-- [pulse_core::supervision::walk_to_root]: loop body 0:
     Source: 'crates/pulse-core/src/supervision.rs', lines 55:4-70:5 -/
@@ -1171,6 +868,73 @@ def supervision.check_supervisor_acyclic
       supervision.check_supervisor_acyclic_loop seat_count supervisors count
         (core.result.Result.Ok ()) 0#usize
 
+/-- [pulse_core::supervision::check_supervisor_bounds]: loop body 0:
+    Source: 'crates/pulse-core/src/supervision.rs', lines 19:4-30:5 -/
+@[rust_loop_body]
+def supervision.check_supervisor_bounds_loop.body
+  (seat_count : Std.U8) (supervisors : Array Std.U8 64#usize)
+  (count : Std.Usize) (err_code : Std.U8) (i : Std.Usize) :
+  Result (ControlFlow (Std.U8 × Std.Usize) Std.U8)
+  := do
+  if i < count
+  then
+    let err_code1 ←
+      if err_code = 0#u8
+      then
+        do
+        let seat ← lift (UScalar.cast .U8 i)
+        let sup ← Array.index_usize supervisors i
+        if sup != types.NO_SEAT
+        then
+          if sup >= seat_count
+          then ok 1#u8
+          else if sup = seat
+               then ok 2#u8
+               else ok err_code
+        else if sup = seat
+             then ok 2#u8
+             else ok err_code
+      else ok err_code
+    let i1 ← i + 1#usize
+    ok (cont (err_code1, i1))
+  else ok (done err_code)
+
+/-- [pulse_core::supervision::check_supervisor_bounds]: loop 0:
+    Source: 'crates/pulse-core/src/supervision.rs', lines 19:4-30:5 -/
+@[rust_loop]
+def supervision.check_supervisor_bounds_loop
+  (seat_count : Std.U8) (supervisors : Array Std.U8 64#usize)
+  (count : Std.Usize) (err_code : Std.U8) (i : Std.Usize) :
+  Result Std.U8
+  := do
+  loop
+    (fun (err_code1, i1) => supervision.check_supervisor_bounds_loop.body
+      seat_count supervisors count err_code1 i1)
+    (err_code, i)
+
+/-- [pulse_core::supervision::check_supervisor_bounds]:
+    Source: 'crates/pulse-core/src/supervision.rs', lines 9:0-38:1 -/
+def supervision.check_supervisor_bounds
+  (seat_count : Std.U8) (supervisors : Array Std.U8 64#usize) :
+  Result (core.result.Result Unit types.CoreError)
+  := do
+  if seat_count = 0#u8
+  then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
+  else
+    if seat_count > types.MAX_SEATS_U8
+    then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
+    else
+      let count ← lift (UScalar.cast .Usize seat_count)
+      let err_code ←
+        supervision.check_supervisor_bounds_loop seat_count supervisors count
+          0#u8 0#usize
+      if err_code = 1#u8
+      then ok (core.result.Result.Err types.CoreError.InvalidSupervisor)
+      else
+        if err_code = 2#u8
+        then ok (core.result.Result.Err types.CoreError.SelfSupervision)
+        else ok (core.result.Result.Ok ())
+
 /-- [pulse_core::supervision::validate_supervision]:
     Source: 'crates/pulse-core/src/supervision.rs', lines 105:0-112:1
     Visibility: public -/
@@ -1199,317 +963,6 @@ def supervision.validate_supervision
       | core.ops.control_flow.ControlFlow.Break residual =>
         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
           Unit (core.convert.FromSame types.CoreError) residual
-
-/-- [pulse_core::supervision::check_grant_bounds]: loop body 0:
-    Source: 'crates/pulse-core/src/supervision.rs', lines 122:4-127:5 -/
-@[rust_loop_body]
-def supervision.check_grant_bounds_loop.body
-  (a : Array Std.U64 64#usize) (a1 : Array Std.U64 64#usize)
-  (invalid : Std.U64) (count : Std.Usize) (ok1 : Bool) (i : Std.Usize) :
-  Result (ControlFlow (Bool × Std.Usize) Bool)
-  := do
-  if i < count
-  then
-    let i1 ← Array.index_usize a i
-    let i2 ← lift (i1 &&& invalid)
-    let ok2 ←
-      if i2 != 0#u64
-      then ok false
-      else
-        do
-        let i3 ← Array.index_usize a1 i
-        let i4 ← lift (i3 &&& invalid)
-        if i4 != 0#u64
-        then ok false
-        else ok ok1
-    let i3 ← i + 1#usize
-    ok (cont (ok2, i3))
-  else ok (done ok1)
-
-/-- [pulse_core::supervision::check_grant_bounds]: loop 0:
-    Source: 'crates/pulse-core/src/supervision.rs', lines 122:4-127:5 -/
-@[rust_loop]
-def supervision.check_grant_bounds_loop
-  (a : Array Std.U64 64#usize) (a1 : Array Std.U64 64#usize)
-  (invalid : Std.U64) (count : Std.Usize) (ok1 : Bool) (i : Std.Usize) :
-  Result Bool
-  := do
-  loop
-    (fun (ok2, i1) => supervision.check_grant_bounds_loop.body a a1 invalid
-      count ok2 i1)
-    (ok1, i)
-
-/-- [pulse_core::supervision::check_grant_bounds]:
-    Source: 'crates/pulse-core/src/supervision.rs', lines 114:0-133:1 -/
-def supervision.check_grant_bounds
-  (g : types.PolicyGraph) (valid : Std.U64) :
-  Result (core.result.Result Unit types.CoreError)
-  := do
-  if g.seat_count = 0#u8
-  then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
-  else
-    if g.seat_count > types.MAX_SEATS_U8
-    then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
-    else
-      let invalid ← lift (~~~ valid)
-      let count ← lift (UScalar.cast .Usize g.seat_count)
-      let ok1 ←
-        supervision.check_grant_bounds_loop g.observe_grants g.message_grants
-          invalid count true 0#usize
-      if ok1
-      then ok (core.result.Result.Ok ())
-      else ok (core.result.Result.Err types.CoreError.PolicyCorrupt)
-
-/-- [pulse_core::supervision::check_message_implies_observe]: loop body 0:
-    Source: 'crates/pulse-core/src/supervision.rs', lines 142:4-147:5 -/
-@[rust_loop_body]
-def supervision.check_message_implies_observe_loop.body
-  (a : Array Std.U64 64#usize) (a1 : Array Std.U64 64#usize)
-  (count : Std.Usize) (ok1 : Bool) (i : Std.Usize) :
-  Result (ControlFlow (Bool × Std.Usize) Bool)
-  := do
-  if i < count
-  then
-    let i1 ← Array.index_usize a1 i
-    let i2 ← Array.index_usize a i
-    let i3 ← lift (~~~ i2)
-    let i4 ← lift (i1 &&& i3)
-    let ok2 ← if i4 != 0#u64
-                then ok false
-                else ok ok1
-    let i5 ← i + 1#usize
-    ok (cont (ok2, i5))
-  else ok (done ok1)
-
-/-- [pulse_core::supervision::check_message_implies_observe]: loop 0:
-    Source: 'crates/pulse-core/src/supervision.rs', lines 142:4-147:5 -/
-@[rust_loop]
-def supervision.check_message_implies_observe_loop
-  (a : Array Std.U64 64#usize) (a1 : Array Std.U64 64#usize)
-  (count : Std.Usize) (ok1 : Bool) (i : Std.Usize) :
-  Result Bool
-  := do
-  loop
-    (fun (ok2, i1) => supervision.check_message_implies_observe_loop.body a a1
-      count ok2 i1)
-    (ok1, i)
-
-/-- [pulse_core::supervision::check_message_implies_observe]:
-    Source: 'crates/pulse-core/src/supervision.rs', lines 135:0-153:1 -/
-def supervision.check_message_implies_observe
-  (g : types.PolicyGraph) :
-  Result (core.result.Result Unit types.CoreError)
-  := do
-  if g.seat_count = 0#u8
-  then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
-  else
-    if g.seat_count > types.MAX_SEATS_U8
-    then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
-    else
-      let count ← lift (UScalar.cast .Usize g.seat_count)
-      let ok1 ←
-        supervision.check_message_implies_observe_loop g.observe_grants
-          g.message_grants count true 0#usize
-      if ok1
-      then ok (core.result.Result.Ok ())
-      else ok (core.result.Result.Err types.CoreError.MessageWithoutObserve)
-
-/-- [pulse_core::supervision::check_guest_rules]: loop body 0:
-    Source: 'crates/pulse-core/src/supervision.rs', lines 165:4-191:5 -/
-@[rust_loop_body]
-def supervision.check_guest_rules_loop.body
-  (i : Std.U8) (a : Array Std.U8 64#usize) (i1 : Std.U64) (i2 : Std.U64)
-  (a1 : Array Std.U64 64#usize) (a2 : Array Std.U64 64#usize)
-  (a3 : Array Std.U8 64#usize) (i3 : Std.U64) (count : Std.Usize) (ok1 : Bool)
-  (i4 : Std.Usize) :
-  Result (ControlFlow (Bool × Std.Usize) Bool)
-  := do
-  if i4 < count
-  then
-    let seat ← lift (UScalar.cast .U8 i4)
-    let sup ← Array.index_usize a i4
-    let ok2 ←
-      if sup != types.NO_SEAT
-      then do
-           let b ← types.has_bit i1 sup
-           if b
-           then ok false
-           else ok ok1
-      else ok ok1
-    let b ← types.has_bit i1 seat
-    let ok3 ←
-      if b
-      then
-        do
-        let gw ← Array.index_usize a3 i4
-        let gw_bit ← types.bit_of gw
-        let b1 ← types.has_bit i3 seat
-        if b1
-        then
-          let i5 ← Array.index_usize a1 i4
-          let i6 ← lift (~~~ gw_bit)
-          let i7 ← lift (i5 &&& i6)
-          if i7 != 0#u64
-          then ok false
-          else
-            let i8 ← Array.index_usize a2 i4
-            let i9 ← lift (~~~ gw_bit)
-            let i10 ← lift (i8 &&& i9)
-            if i10 != 0#u64
-            then ok false
-            else ok ok2
-        else
-          if gw >= i
-          then ok false
-          else
-            if gw = seat
-            then ok false
-            else
-              let b2 ← types.has_bit i2 gw
-              if b2
-              then
-                let b3 ← types.has_bit i3 gw
-                if b3
-                then ok false
-                else
-                  let i5 ← Array.index_usize a1 i4
-                  if i5 != gw_bit
-                  then ok false
-                  else
-                    let i6 ← Array.index_usize a2 i4
-                    if i6 != gw_bit
-                    then ok false
-                    else ok ok2
-              else ok false
-      else
-        do
-        let i5 ← Array.index_usize a3 i4
-        if i5 != types.NO_SEAT
-        then ok false
-        else ok ok2
-    let i5 ← i4 + 1#usize
-    ok (cont (ok3, i5))
-  else ok (done ok1)
-
-/-- [pulse_core::supervision::check_guest_rules]: loop 0:
-    Source: 'crates/pulse-core/src/supervision.rs', lines 165:4-191:5 -/
-@[rust_loop]
-def supervision.check_guest_rules_loop
-  (i : Std.U8) (a : Array Std.U8 64#usize) (i1 : Std.U64) (i2 : Std.U64)
-  (a1 : Array Std.U64 64#usize) (a2 : Array Std.U64 64#usize)
-  (a3 : Array Std.U8 64#usize) (i3 : Std.U64) (count : Std.Usize) (ok1 : Bool)
-  (i4 : Std.Usize) :
-  Result Bool
-  := do
-  loop
-    (fun (ok2, i5) => supervision.check_guest_rules_loop.body i a i1 i2 a1 a2
-      a3 i3 count ok2 i5)
-    (ok1, i4)
-
-/-- [pulse_core::supervision::check_guest_rules]:
-    Source: 'crates/pulse-core/src/supervision.rs', lines 155:0-197:1 -/
-def supervision.check_guest_rules
-  (g : types.PolicyGraph) :
-  Result (core.result.Result Unit types.CoreError)
-  := do
-  if g.seat_count = 0#u8
-  then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
-  else
-    if g.seat_count > types.MAX_SEATS_U8
-    then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
-    else
-      let i ← lift (g.is_guest &&& g.is_gateway)
-      if i != 0#u64
-      then
-        ok (core.result.Result.Err types.CoreError.GuestDirectGrantForbidden)
-      else
-        let count ← lift (UScalar.cast .Usize g.seat_count)
-        let ok1 ←
-          supervision.check_guest_rules_loop g.seat_count g.supervisors
-            g.is_guest g.is_gateway g.observe_grants g.message_grants
-            g.gateway_target g.revoked_mask count true 0#usize
-        if ok1
-        then ok (core.result.Result.Ok ())
-        else
-          ok (core.result.Result.Err types.CoreError.GuestDirectGrantForbidden)
-
-/-- [pulse_core::supervision::check_supervisor_auth]: loop body 0:
-    Source: 'crates/pulse-core/src/supervision.rs', lines 206:4-219:5 -/
-@[rust_loop_body]
-def supervision.check_supervisor_auth_loop.body
-  (a : Array Std.U8 64#usize) (i : Std.U64) (a1 : Array Std.U64 64#usize)
-  (a2 : Array Std.U64 64#usize) (i1 : Std.U64) (count : Std.Usize) (ok1 : Bool)
-  (i2 : Std.Usize) :
-  Result (ControlFlow (Bool × Std.Usize) Bool)
-  := do
-  if i2 < count
-  then
-    let seat ← lift (UScalar.cast .U8 i2)
-    let b ← types.has_bit i1 seat
-    let ok2 ←
-      if b
-      then ok ok1
-      else
-        do
-        let b1 ← types.has_bit i seat
-        if b1
-        then ok ok1
-        else
-          let p ← Array.index_usize a i2
-          if p != types.NO_SEAT
-          then
-            let b2 ← types.has_bit i1 p
-            if b2
-            then ok false
-            else
-              let i3 ← Array.index_usize a1 i2
-              let b3 ← types.has_bit i3 p
-              if b3
-              then
-                let i4 ← Array.index_usize a2 i2
-                let b4 ← types.has_bit i4 p
-                if b4
-                then ok ok1
-                else ok false
-              else ok false
-          else ok ok1
-    let i3 ← i2 + 1#usize
-    ok (cont (ok2, i3))
-  else ok (done ok1)
-
-/-- [pulse_core::supervision::check_supervisor_auth]: loop 0:
-    Source: 'crates/pulse-core/src/supervision.rs', lines 206:4-219:5 -/
-@[rust_loop]
-def supervision.check_supervisor_auth_loop
-  (a : Array Std.U8 64#usize) (i : Std.U64) (a1 : Array Std.U64 64#usize)
-  (a2 : Array Std.U64 64#usize) (i1 : Std.U64) (count : Std.Usize) (ok1 : Bool)
-  (i2 : Std.Usize) :
-  Result Bool
-  := do
-  loop
-    (fun (ok2, i3) => supervision.check_supervisor_auth_loop.body a i a1 a2 i1
-      count ok2 i3)
-    (ok1, i2)
-
-/-- [pulse_core::supervision::check_supervisor_auth]:
-    Source: 'crates/pulse-core/src/supervision.rs', lines 199:0-225:1 -/
-def supervision.check_supervisor_auth
-  (g : types.PolicyGraph) :
-  Result (core.result.Result Unit types.CoreError)
-  := do
-  if g.seat_count = 0#u8
-  then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
-  else
-    if g.seat_count > types.MAX_SEATS_U8
-    then ok (core.result.Result.Err types.CoreError.SeatCountOutOfBounds)
-    else
-      let count ← lift (UScalar.cast .Usize g.seat_count)
-      let ok1 ←
-        supervision.check_supervisor_auth_loop g.supervisors g.is_guest
-          g.observe_grants g.message_grants g.revoked_mask count true 0#usize
-      if ok1
-      then ok (core.result.Result.Ok ())
-      else ok (core.result.Result.Err types.CoreError.SupervisorNotAuthorized)
 
 /-- [pulse_core::supervision::validate_policy]:
     Source: 'crates/pulse-core/src/supervision.rs', lines 229:0-247:1
@@ -1576,8 +1029,1141 @@ def supervision.validate_policy
               core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
                 Unit (core.convert.FromSame types.CoreError) residual
 
+/-- [pulse_core::landlord::validate_landlords]:
+    Source: 'crates/pulse-core/src/landlord.rs', lines 160:0-172:1
+    Visibility: public -/
+def landlord.validate_landlords
+  (g : types.PolicyGraph) (landlord_count : Std.U8)
+  (direct_landlords : Array Std.U8 64#usize) :
+  Result (core.result.Result Unit types.CoreError)
+  := do
+  let r ← supervision.validate_policy g
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue _ =>
+    if landlord_count > types.MAX_LANDLORDS_U8
+    then ok (core.result.Result.Err types.CoreError.PolicyCorrupt)
+    else
+      let r1 ←
+        landlord.check_direct_landlord_table g.seat_count landlord_count
+          direct_landlords
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue _ =>
+        let r2 ←
+          landlord.check_all_active_landlords g landlord_count direct_landlords
+        let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+        match cf2 with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          ok (core.result.Result.Ok ())
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Unit (core.convert.FromSame types.CoreError) residual
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame types.CoreError) residual
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      Unit (core.convert.FromSame types.CoreError) residual
+
+/-- [pulse_core::render::HEADER_BYTES]
+    Source: 'crates/pulse-core/src/render.rs', lines 9:0-9:59 -/
+@[global_simps, irreducible]
+def render.HEADER_BYTES : Array Std.U8 22#usize :=
+  Array.make 22#usize [
+    35#u8, 35#u8, 32#u8, 70#u8, 108#u8, 101#u8, 101#u8, 116#u8, 32#u8, 83#u8,
+    117#u8, 114#u8, 114#u8, 111#u8, 117#u8, 110#u8, 100#u8, 105#u8, 110#u8,
+    103#u8, 115#u8, 10#u8
+    ]
+
+/-- [pulse_core::render::PREFIX_ME]
+    Source: 'crates/pulse-core/src/render.rs', lines 11:0-11:45 -/
+@[global_simps, irreducible]
+def render.PREFIX_ME : Array Std.U8 12#usize :=
+  Array.make 12#usize [
+    77#u8, 101#u8, 32#u8, 32#u8, 32#u8, 32#u8, 32#u8, 32#u8, 32#u8, 32#u8,
+    32#u8, 32#u8
+    ]
+
+/-- [pulse_core::render::PREFIX_LANDLORD]
+    Source: 'crates/pulse-core/src/render.rs', lines 13:0-13:51 -/
+@[global_simps, irreducible]
+def render.PREFIX_LANDLORD : Array Std.U8 12#usize :=
+  Array.make 12#usize [
+    76#u8, 97#u8, 110#u8, 100#u8, 108#u8, 111#u8, 114#u8, 100#u8, 32#u8, 32#u8,
+    32#u8, 32#u8
+    ]
+
+/-- [pulse_core::render::PREFIX_SUPERVISOR]
+    Source: 'crates/pulse-core/src/render.rs', lines 15:0-15:53 -/
+@[global_simps, irreducible]
+def render.PREFIX_SUPERVISOR : Array Std.U8 12#usize :=
+  Array.make 12#usize [
+    83#u8, 117#u8, 112#u8, 101#u8, 114#u8, 118#u8, 105#u8, 115#u8, 111#u8,
+    114#u8, 32#u8, 32#u8
+    ]
+
+/-- [pulse_core::render::PREFIX_GATEWAY]
+    Source: 'crates/pulse-core/src/render.rs', lines 17:0-17:50 -/
+@[global_simps, irreducible]
+def render.PREFIX_GATEWAY : Array Std.U8 12#usize :=
+  Array.make 12#usize [
+    71#u8, 97#u8, 116#u8, 101#u8, 119#u8, 97#u8, 121#u8, 32#u8, 32#u8, 32#u8,
+    32#u8, 32#u8
+    ]
+
+/-- [pulse_core::render::PREFIX_PEERS]
+    Source: 'crates/pulse-core/src/render.rs', lines 19:0-19:48 -/
+@[global_simps, irreducible]
+def render.PREFIX_PEERS : Array Std.U8 12#usize :=
+  Array.make 12#usize [
+    80#u8, 101#u8, 101#u8, 114#u8, 115#u8, 32#u8, 32#u8, 32#u8, 32#u8, 32#u8,
+    32#u8, 32#u8
+    ]
+
+/-- [pulse_core::render::SUFFIX_MORE]
+    Source: 'crates/pulse-core/src/render.rs', lines 21:0-21:41 -/
+@[global_simps, irreducible]
+def render.SUFFIX_MORE : Array Std.U8 7#usize :=
+  Array.make 7#usize [ 44#u8, 32#u8, 43#u8, 109#u8, 111#u8, 114#u8, 101#u8 ]
+
+/-- [pulse_core::render::is_label_first_byte]:
+    Source: 'crates/pulse-core/src/render.rs', lines 24:0-26:1 -/
+def render.is_label_first_byte (b : Std.U8) : Result Bool := do
+  if b >= 97#u8
+  then
+    if b <= 122#u8
+    then ok true
+    else if b >= 48#u8
+         then ok (b <= 57#u8)
+         else ok false
+  else if b >= 48#u8
+       then ok (b <= 57#u8)
+       else ok false
+
+/-- [pulse_core::render::is_label_byte]:
+    Source: 'crates/pulse-core/src/render.rs', lines 29:0-35:1 -/
+def render.is_label_byte (b : Std.U8) : Result Bool := do
+  if b >= 97#u8
+  then
+    if b <= 122#u8
+    then ok true
+    else
+      if b >= 48#u8
+      then
+        if b <= 57#u8
+        then ok true
+        else
+          if b = 46#u8
+          then ok true
+          else if b = 95#u8
+               then ok true
+               else ok (b = 45#u8)
+      else
+        if b = 46#u8
+        then ok true
+        else if b = 95#u8
+             then ok true
+             else ok (b = 45#u8)
+  else
+    if b >= 48#u8
+    then
+      if b <= 57#u8
+      then ok true
+      else
+        if b = 46#u8
+        then ok true
+        else if b = 95#u8
+             then ok true
+             else ok (b = 45#u8)
+    else
+      if b = 46#u8
+      then ok true
+      else if b = 95#u8
+           then ok true
+           else ok (b = 45#u8)
+
+/-- [pulse_core::types::LabelBuf]
+    Source: 'crates/pulse-core/src/types.rs', lines 96:0-99:1
+    Visibility: public -/
+structure types.LabelBuf where
+  bytes : Array Std.U8 64#usize
+  len : Std.U8
+
+/-- [pulse_core::types::MAX_LABEL_BYTES]
+    Source: 'crates/pulse-core/src/types.rs', lines 8:0-8:38
+    Visibility: public -/
+@[global_simps, irreducible] def types.MAX_LABEL_BYTES : Std.Usize := 64#usize
+
+/-- [pulse_core::render::validate_label]: loop body 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 49:4-59:5
+    Visibility: public -/
+@[rust_loop_body]
+def render.validate_label_loop.body
+  (a : Array Std.U8 64#usize) (len : Std.Usize) (ok1 : Bool) (prev_dot : Bool)
+  (i : Std.Usize) :
+  Result (ControlFlow (Bool × Bool × Std.Usize) Bool)
+  := do
+  if i < len
+  then
+    let b ← Array.index_usize a i
+    let b1 ← render.is_label_byte b
+    let ok2 ← if b1
+                then ok ok1
+                else ok false
+    let ok3 ←
+      if prev_dot
+      then if b = 46#u8
+           then ok false
+           else ok ok2
+      else ok ok2
+    let i1 ← i + 1#usize
+    ok (cont (ok3, b = 46#u8, i1))
+  else ok (done ok1)
+
+/-- [pulse_core::render::validate_label]: loop 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 49:4-59:5
+    Visibility: public -/
+@[rust_loop]
+def render.validate_label_loop
+  (a : Array Std.U8 64#usize) (len : Std.Usize) (ok1 : Bool) (prev_dot : Bool)
+  (i : Std.Usize) :
+  Result Bool
+  := do
+  loop
+    (fun (ok2, prev_dot1, i1) => render.validate_label_loop.body a len ok2
+      prev_dot1 i1)
+    (ok1, prev_dot, i)
+
+/-- [pulse_core::render::validate_label]:
+    Source: 'crates/pulse-core/src/render.rs', lines 38:0-65:1
+    Visibility: public -/
+def render.validate_label
+  (label : types.LabelBuf) :
+  Result (core.result.Result Unit types.CoreError)
+  := do
+  let len ← lift (UScalar.cast .Usize label.len)
+  if len = 0#usize
+  then ok (core.result.Result.Err types.CoreError.LabelInvalid)
+  else
+    if len > types.MAX_LABEL_BYTES
+    then ok (core.result.Result.Err types.CoreError.LabelInvalid)
+    else
+      let i ← Array.index_usize label.bytes 0#usize
+      let b ← render.is_label_first_byte i
+      if b
+      then
+        let ok1 ←
+          render.validate_label_loop label.bytes len true false 0#usize
+        if ok1
+        then ok (core.result.Result.Ok ())
+        else ok (core.result.Result.Err types.CoreError.LabelInvalid)
+      else ok (core.result.Result.Err types.CoreError.LabelInvalid)
+
+/-- [pulse_core::types::MAX_GUIDE_PEERS_U8]
+    Source: 'crates/pulse-core/src/types.rs', lines 15:0-15:44 -/
+@[global_simps, irreducible] def types.MAX_GUIDE_PEERS_U8 : Std.U8 := 6#u8
+
+/-- [pulse_core::render::validate_peer_labels]: loop body 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 78:4-83:5 -/
+@[rust_loop_body]
+def render.validate_peer_labels_loop.body
+  (peer_labels : Array types.LabelBuf 6#usize) (limit : Std.Usize) (ok1 : Bool)
+  (i : Std.Usize) :
+  Result (ControlFlow (Bool × Std.Usize) Bool)
+  := do
+  if i < limit
+  then
+    let lb ← Array.index_usize peer_labels i
+    let r ← render.validate_label lb
+    let ok2 ←
+      match r with
+      | core.result.Result.Ok _ => ok ok1
+      | core.result.Result.Err _ => ok false
+    let i1 ← i + 1#usize
+    ok (cont (ok2, i1))
+  else ok (done ok1)
+
+/-- [pulse_core::render::validate_peer_labels]: loop 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 78:4-83:5 -/
+@[rust_loop]
+def render.validate_peer_labels_loop
+  (peer_labels : Array types.LabelBuf 6#usize) (limit : Std.Usize) (ok1 : Bool)
+  (i : Std.Usize) :
+  Result Bool
+  := do
+  loop
+    (fun (ok2, i1) => render.validate_peer_labels_loop.body peer_labels limit
+      ok2 i1)
+    (ok1, i)
+
+/-- [pulse_core::render::validate_peer_labels]:
+    Source: 'crates/pulse-core/src/render.rs', lines 68:0-89:1 -/
+def render.validate_peer_labels
+  (peer_labels : Array types.LabelBuf 6#usize) (count : Std.U8) :
+  Result (core.result.Result Unit types.CoreError)
+  := do
+  if count > types.MAX_GUIDE_PEERS_U8
+  then ok (core.result.Result.Err types.CoreError.RenderBudgetExceeded)
+  else
+    let limit ← lift (UScalar.cast .Usize count)
+    let ok1 ← render.validate_peer_labels_loop peer_labels limit true 0#usize
+    if ok1
+    then ok (core.result.Result.Ok ())
+    else ok (core.result.Result.Err types.CoreError.LabelInvalid)
+
+/-- [pulse_core::types::RenderedGuide]
+    Source: 'crates/pulse-core/src/types.rs', lines 118:0-122:1
+    Visibility: public -/
+structure types.RenderedGuide where
+  buf : Array Std.U8 1024#usize
+  len : Std.U16
+  peer_count : Std.U8
+
+/-- [pulse_core::types::MAX_GUIDE_BYTES]
+    Source: 'crates/pulse-core/src/types.rs', lines 7:0-7:40
+    Visibility: public -/
+@[global_simps, irreducible]
+def types.MAX_GUIDE_BYTES : Std.Usize := 1024#usize
+
+/-- [pulse_core::render::push_byte]:
+    Source: 'crates/pulse-core/src/render.rs', lines 91:0-97:1 -/
+def render.push_byte
+  (dst : types.RenderedGuide) (b : Std.U8) : Result types.RenderedGuide := do
+  let idx ← lift (UScalar.cast .Usize dst.len)
+  if idx < types.MAX_GUIDE_BYTES
+  then
+    let a ← Array.update dst.buf idx b
+    let i ← dst.len + 1#u16
+    ok { dst with buf := a, len := i }
+  else ok dst
+
+/-- [pulse_core::render::push_header]: loop body 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 103:8-106:9 -/
+@[rust_loop_body]
+def render.push_header_loop.body
+  (start : Std.Usize) (a : Array Std.U8 1024#usize) (i : Std.Usize) :
+  Result (ControlFlow ((Array Std.U8 1024#usize) × Std.Usize) (Array Std.U8
+    1024#usize))
+  := do
+  if i < 22#usize
+  then
+    let i1 ← Array.index_usize render.HEADER_BYTES i
+    let i2 ← start + i
+    let a1 ← Array.update a i2 i1
+    let i3 ← i + 1#usize
+    ok (cont (a1, i3))
+  else ok (done a)
+
+/-- [pulse_core::render::push_header]: loop 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 103:8-106:9 -/
+@[rust_loop]
+def render.push_header_loop
+  (a : Array Std.U8 1024#usize) (start : Std.Usize) (i : Std.Usize) :
+  Result (Array Std.U8 1024#usize)
+  := do
+  loop
+    (fun (a1, i1) => render.push_header_loop.body start a1 i1)
+    (a, i)
+
+/-- [pulse_core::render::push_header]:
+    Source: 'crates/pulse-core/src/render.rs', lines 99:0-109:1 -/
+def render.push_header
+  (dst : types.RenderedGuide) : Result types.RenderedGuide := do
+  let start ← lift (UScalar.cast .Usize dst.len)
+  if start <= types.MAX_GUIDE_BYTES
+  then
+    let i ← types.MAX_GUIDE_BYTES - start
+    if i >= 22#usize
+    then
+      let a ← render.push_header_loop dst.buf start 0#usize
+      let i1 ← start + 22#usize
+      let i2 ← lift (UScalar.cast .U16 i1)
+      ok { dst with buf := a, len := i2 }
+    else ok dst
+  else ok dst
+
+/-- [pulse_core::render::push_prefix12]: loop body 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 115:8-118:9 -/
+@[rust_loop_body]
+def render.push_prefix12_loop.body
+  (src : Array Std.U8 12#usize) (start : Std.Usize)
+  (a : Array Std.U8 1024#usize) (i : Std.Usize) :
+  Result (ControlFlow ((Array Std.U8 1024#usize) × Std.Usize) (Array Std.U8
+    1024#usize))
+  := do
+  if i < 12#usize
+  then
+    let i1 ← Array.index_usize src i
+    let i2 ← start + i
+    let a1 ← Array.update a i2 i1
+    let i3 ← i + 1#usize
+    ok (cont (a1, i3))
+  else ok (done a)
+
+/-- [pulse_core::render::push_prefix12]: loop 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 115:8-118:9 -/
+@[rust_loop]
+def render.push_prefix12_loop
+  (a : Array Std.U8 1024#usize) (src : Array Std.U8 12#usize)
+  (start : Std.Usize) (i : Std.Usize) :
+  Result (Array Std.U8 1024#usize)
+  := do
+  loop
+    (fun (a1, i1) => render.push_prefix12_loop.body src start a1 i1)
+    (a, i)
+
+/-- [pulse_core::render::push_prefix12]:
+    Source: 'crates/pulse-core/src/render.rs', lines 111:0-121:1 -/
+def render.push_prefix12
+  (dst : types.RenderedGuide) (src : Array Std.U8 12#usize) :
+  Result types.RenderedGuide
+  := do
+  let start ← lift (UScalar.cast .Usize dst.len)
+  if start <= types.MAX_GUIDE_BYTES
+  then
+    let i ← types.MAX_GUIDE_BYTES - start
+    if i >= 12#usize
+    then
+      let a ← render.push_prefix12_loop dst.buf src start 0#usize
+      let i1 ← start + 12#usize
+      let i2 ← lift (UScalar.cast .U16 i1)
+      ok { dst with buf := a, len := i2 }
+    else ok dst
+  else ok dst
+
+/-- [pulse_core::render::push_more_suffix]: loop body 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 127:8-130:9 -/
+@[rust_loop_body]
+def render.push_more_suffix_loop.body
+  (start : Std.Usize) (a : Array Std.U8 1024#usize) (i : Std.Usize) :
+  Result (ControlFlow ((Array Std.U8 1024#usize) × Std.Usize) (Array Std.U8
+    1024#usize))
+  := do
+  if i < 7#usize
+  then
+    let i1 ← Array.index_usize render.SUFFIX_MORE i
+    let i2 ← start + i
+    let a1 ← Array.update a i2 i1
+    let i3 ← i + 1#usize
+    ok (cont (a1, i3))
+  else ok (done a)
+
+/-- [pulse_core::render::push_more_suffix]: loop 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 127:8-130:9 -/
+@[rust_loop]
+def render.push_more_suffix_loop
+  (a : Array Std.U8 1024#usize) (start : Std.Usize) (i : Std.Usize) :
+  Result (Array Std.U8 1024#usize)
+  := do
+  loop
+    (fun (a1, i1) => render.push_more_suffix_loop.body start a1 i1)
+    (a, i)
+
+/-- [pulse_core::render::push_more_suffix]:
+    Source: 'crates/pulse-core/src/render.rs', lines 123:0-133:1 -/
+def render.push_more_suffix
+  (dst : types.RenderedGuide) : Result types.RenderedGuide := do
+  let start ← lift (UScalar.cast .Usize dst.len)
+  if start <= types.MAX_GUIDE_BYTES
+  then
+    let i ← types.MAX_GUIDE_BYTES - start
+    if i >= 7#usize
+    then
+      let a ← render.push_more_suffix_loop dst.buf start 0#usize
+      let i1 ← start + 7#usize
+      let i2 ← lift (UScalar.cast .U16 i1)
+      ok { dst with buf := a, len := i2 }
+    else ok dst
+  else ok dst
+
+/-- [pulse_core::render::push_label]: loop body 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 140:8-143:9 -/
+@[rust_loop_body]
+def render.push_label_loop.body
+  (a : Array Std.U8 64#usize) (len : Std.Usize) (start : Std.Usize)
+  (a1 : Array Std.U8 1024#usize) (i : Std.Usize) :
+  Result (ControlFlow ((Array Std.U8 1024#usize) × Std.Usize) (Array Std.U8
+    1024#usize))
+  := do
+  if i < len
+  then
+    let i1 ← Array.index_usize a i
+    let i2 ← start + i
+    let a2 ← Array.update a1 i2 i1
+    let i3 ← i + 1#usize
+    ok (cont (a2, i3))
+  else ok (done a1)
+
+/-- [pulse_core::render::push_label]: loop 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 140:8-143:9 -/
+@[rust_loop]
+def render.push_label_loop
+  (a : Array Std.U8 1024#usize) (a1 : Array Std.U8 64#usize) (len : Std.Usize)
+  (start : Std.Usize) (i : Std.Usize) :
+  Result (Array Std.U8 1024#usize)
+  := do
+  loop
+    (fun (a2, i1) => render.push_label_loop.body a1 len start a2 i1)
+    (a, i)
+
+/-- [pulse_core::render::push_label]:
+    Source: 'crates/pulse-core/src/render.rs', lines 135:0-146:1 -/
+def render.push_label
+  (dst : types.RenderedGuide) (label : types.LabelBuf) :
+  Result types.RenderedGuide
+  := do
+  let len ← lift (UScalar.cast .Usize label.len)
+  let start ← lift (UScalar.cast .Usize dst.len)
+  if len <= types.MAX_LABEL_BYTES
+  then
+    if start <= types.MAX_GUIDE_BYTES
+    then
+      let i ← types.MAX_GUIDE_BYTES - start
+      if i >= len
+      then
+        let a ← render.push_label_loop dst.buf label.bytes len start 0#usize
+        let i1 ← start + len
+        let i2 ← lift (UScalar.cast .U16 i1)
+        ok { dst with buf := a, len := i2 }
+      else ok dst
+    else ok dst
+  else ok dst
+
+/-- [pulse_core::render::push_peer_list]: loop body 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 155:4-162:5 -/
+@[rust_loop_body]
+def render.push_peer_list_loop.body
+  (peer_labels : Array types.LabelBuf 6#usize) (limit : Std.Usize)
+  (dst : types.RenderedGuide) (i : Std.Usize) :
+  Result (ControlFlow (types.RenderedGuide × Std.Usize) types.RenderedGuide)
+  := do
+  if i < limit
+  then
+    let dst1 ←
+      if i > 0#usize
+      then
+        do
+        let dst2 ← render.push_byte dst 44#u8
+        render.push_byte dst2 32#u8
+      else ok dst
+    let lb ← Array.index_usize peer_labels i
+    let dst2 ← render.push_label dst1 lb
+    let i1 ← i + 1#usize
+    ok (cont (dst2, i1))
+  else ok (done dst)
+
+/-- [pulse_core::render::push_peer_list]: loop 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 155:4-162:5 -/
+@[rust_loop]
+def render.push_peer_list_loop
+  (dst : types.RenderedGuide) (peer_labels : Array types.LabelBuf 6#usize)
+  (limit : Std.Usize) (i : Std.Usize) :
+  Result types.RenderedGuide
+  := do
+  loop
+    (fun (dst1, i1) => render.push_peer_list_loop.body peer_labels limit dst1
+      i1)
+    (dst, i)
+
+/-- [pulse_core::render::push_peer_list]:
+    Source: 'crates/pulse-core/src/render.rs', lines 148:0-163:1 -/
+def render.push_peer_list
+  (dst : types.RenderedGuide) (peer_labels : Array types.LabelBuf 6#usize)
+  (count : Std.U8) :
+  Result types.RenderedGuide
+  := do
+  let limit ←
+    if count > types.MAX_GUIDE_PEERS_U8
+    then ok (UScalar.cast .Usize types.MAX_GUIDE_PEERS_U8)
+    else ok (UScalar.cast .Usize count)
+  render.push_peer_list_loop dst peer_labels limit 0#usize
+
+/-- [pulse_core::types::ProjectedView]
+    Source: 'crates/pulse-core/src/types.rs', lines 63:0-75:1
+    Visibility: public -/
+structure types.ProjectedView where
+  caller : Std.U8
+  caller_is_guest : Bool
+  supervisor : Std.U8
+  gateway : Std.U8
+  visible_mask : Std.U64
+  peer_mask : Std.U64
+  messageable_mask : Std.U64
+  visible_peer_count : Std.U8
+  peers_truncated : Bool
+  guide_peers : Array Std.U8 6#usize
+  guide_peer_count : Std.U8
+
+/-- [pulse_core::render::validate_render_inputs]:
+    Source: 'crates/pulse-core/src/render.rs', lines 165:0-190:1 -/
+def render.validate_render_inputs
+  (view : types.ProjectedView) (caller_label : types.LabelBuf)
+  (escalation_label : types.LabelBuf)
+  (peer_labels : Array types.LabelBuf 6#usize) :
+  Result (core.result.Result Bool types.CoreError)
+  := do
+  if view.guide_peer_count > types.MAX_GUIDE_PEERS_U8
+  then ok (core.result.Result.Err types.CoreError.RenderBudgetExceeded)
+  else
+    if view.caller_is_guest
+    then
+      if view.guide_peer_count != 0#u8
+      then ok (core.result.Result.Err types.CoreError.RenderBudgetExceeded)
+      else
+        if view.peers_truncated
+        then ok (core.result.Result.Err types.CoreError.RenderBudgetExceeded)
+        else
+          let r ← render.validate_label caller_label
+          let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+          match cf with
+          | core.ops.control_flow.ControlFlow.Continue _ =>
+            let has_escalation ←
+              if view.caller_is_guest
+              then ok (view.gateway != types.NO_SEAT)
+              else ok (view.supervisor != types.NO_SEAT)
+            if has_escalation
+            then
+              let r1 ← render.validate_label escalation_label
+              let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+              match cf1 with
+              | core.ops.control_flow.ControlFlow.Continue _ =>
+                if view.caller_is_guest
+                then ok (core.result.Result.Ok has_escalation)
+                else
+                  let r2 ←
+                    render.validate_peer_labels peer_labels
+                      view.guide_peer_count
+                  let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+                  match cf2 with
+                  | core.ops.control_flow.ControlFlow.Continue _ =>
+                    ok (core.result.Result.Ok has_escalation)
+                  | core.ops.control_flow.ControlFlow.Break residual =>
+                    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                      Bool (core.convert.FromSame types.CoreError) residual
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  Bool (core.convert.FromSame types.CoreError) residual
+            else
+              if view.caller_is_guest
+              then ok (core.result.Result.Ok has_escalation)
+              else
+                let r1 ←
+                  render.validate_peer_labels peer_labels view.guide_peer_count
+                let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+                match cf1 with
+                | core.ops.control_flow.ControlFlow.Continue _ =>
+                  ok (core.result.Result.Ok has_escalation)
+                | core.ops.control_flow.ControlFlow.Break residual =>
+                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                    Bool (core.convert.FromSame types.CoreError) residual
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              Bool (core.convert.FromSame types.CoreError) residual
+    else
+      let r ← render.validate_label caller_label
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue _ =>
+        let has_escalation ←
+          if view.caller_is_guest
+          then ok (view.gateway != types.NO_SEAT)
+          else ok (view.supervisor != types.NO_SEAT)
+        if has_escalation
+        then
+          let r1 ← render.validate_label escalation_label
+          let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+          match cf1 with
+          | core.ops.control_flow.ControlFlow.Continue _ =>
+            if view.caller_is_guest
+            then ok (core.result.Result.Ok has_escalation)
+            else
+              let r2 ←
+                render.validate_peer_labels peer_labels view.guide_peer_count
+              let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+              match cf2 with
+              | core.ops.control_flow.ControlFlow.Continue _ =>
+                ok (core.result.Result.Ok has_escalation)
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  Bool (core.convert.FromSame types.CoreError) residual
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              Bool (core.convert.FromSame types.CoreError) residual
+        else
+          if view.caller_is_guest
+          then ok (core.result.Result.Ok has_escalation)
+          else
+            let r1 ←
+              render.validate_peer_labels peer_labels view.guide_peer_count
+            let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+            match cf1 with
+            | core.ops.control_flow.ControlFlow.Continue _ =>
+              ok (core.result.Result.Ok has_escalation)
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                Bool (core.convert.FromSame types.CoreError) residual
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Bool (core.convert.FromSame types.CoreError) residual
+
+/-- [pulse_core::render::render_guide_block]:
+    Source: 'crates/pulse-core/src/render.rs', lines 193:0-233:1
+    Visibility: public -/
+def render.render_guide_block
+  (view : types.ProjectedView) (caller_label : types.LabelBuf)
+  (escalation_label : types.LabelBuf)
+  (peer_labels : Array types.LabelBuf 6#usize) :
+  Result (core.result.Result types.RenderedGuide types.CoreError)
+  := do
+  let r ←
+    render.validate_render_inputs view caller_label escalation_label
+      peer_labels
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let a := Array.repeat 1024#usize 0#u8
+    let out ←
+      render.push_header
+        { buf := a, len := 0#u16, peer_count := view.guide_peer_count }
+    let out1 ← render.push_prefix12 out render.PREFIX_ME
+    let out2 ← render.push_label out1 caller_label
+    let out3 ← render.push_byte out2 10#u8
+    let out4 ←
+      if val
+      then
+        do
+        let out5 ←
+          if view.caller_is_guest
+          then render.push_prefix12 out3 render.PREFIX_GATEWAY
+          else render.push_prefix12 out3 render.PREFIX_SUPERVISOR
+        let out6 ← render.push_label out5 escalation_label
+        render.push_byte out6 10#u8
+      else ok out3
+    if view.caller_is_guest
+    then ok (core.result.Result.Ok out4)
+    else
+      if view.guide_peer_count > 0#u8
+      then
+        let out5 ← render.push_prefix12 out4 render.PREFIX_PEERS
+        let out6 ←
+          render.push_peer_list out5 peer_labels view.guide_peer_count
+        let out7 ←
+          if view.peers_truncated
+          then render.push_more_suffix out6
+          else ok out6
+        let out8 ← render.push_byte out7 10#u8
+        ok (core.result.Result.Ok out8)
+      else ok (core.result.Result.Ok out4)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      types.RenderedGuide (core.convert.FromSame types.CoreError) residual
+
+/-- [pulse_core::render::is_safe_contact_byte]:
+    Source: 'crates/pulse-core/src/render.rs', lines 236:0-246:1 -/
+def render.is_safe_contact_byte (b : Std.U8) : Result Bool := do
+  if b >= 32#u8
+  then
+    if b <= 126#u8
+    then
+      if b != 40#u8
+      then
+        if b != 41#u8
+        then
+          if b != 39#u8
+          then
+            if b != 34#u8
+            then
+              if b != 96#u8
+              then if b != 44#u8
+                   then ok (b != 92#u8)
+                   else ok false
+              else ok false
+            else ok false
+          else ok false
+        else ok false
+      else ok false
+    else ok false
+  else ok false
+
+/-- [pulse_core::types::ContactBuf]
+    Source: 'crates/pulse-core/src/types.rs', lines 103:0-106:1
+    Visibility: public -/
+structure types.ContactBuf where
+  bytes : Array Std.U8 128#usize
+  len : Std.U8
+
+/-- [pulse_core::types::MAX_CONTACT_BYTES]
+    Source: 'crates/pulse-core/src/types.rs', lines 9:0-9:41
+    Visibility: public -/
+@[global_simps, irreducible]
+def types.MAX_CONTACT_BYTES : Std.Usize := 128#usize
+
+/-- [pulse_core::render::validate_contact_ascii]: loop body 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 261:4-266:5
+    Visibility: public -/
+@[rust_loop_body]
+def render.validate_contact_ascii_loop.body
+  (a : Array Std.U8 128#usize) (len : Std.Usize) (ok1 : Bool) (i : Std.Usize) :
+  Result (ControlFlow (Bool × Std.Usize) Bool)
+  := do
+  if i < len
+  then
+    let i1 ← Array.index_usize a i
+    let b ← render.is_safe_contact_byte i1
+    let ok2 ← if b
+                then ok ok1
+                else ok false
+    let i2 ← i + 1#usize
+    ok (cont (ok2, i2))
+  else ok (done ok1)
+
+/-- [pulse_core::render::validate_contact_ascii]: loop 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 261:4-266:5
+    Visibility: public -/
+@[rust_loop]
+def render.validate_contact_ascii_loop
+  (a : Array Std.U8 128#usize) (len : Std.Usize) (ok1 : Bool) (i : Std.Usize) :
+  Result Bool
+  := do
+  loop
+    (fun (ok2, i1) => render.validate_contact_ascii_loop.body a len ok2 i1)
+    (ok1, i)
+
+/-- [pulse_core::render::validate_contact_ascii]:
+    Source: 'crates/pulse-core/src/render.rs', lines 251:0-272:1
+    Visibility: public -/
+def render.validate_contact_ascii
+  (contact : types.ContactBuf) :
+  Result (core.result.Result Unit types.CoreError)
+  := do
+  let len ← lift (UScalar.cast .Usize contact.len)
+  if len = 0#usize
+  then ok (core.result.Result.Err types.CoreError.ContactInvalid)
+  else
+    if len > types.MAX_CONTACT_BYTES
+    then ok (core.result.Result.Err types.CoreError.ContactInvalid)
+    else
+      let i ← Array.index_usize contact.bytes 0#usize
+      if i = 32#u8
+      then ok (core.result.Result.Err types.CoreError.ContactInvalid)
+      else
+        let i1 ← len - 1#usize
+        let i2 ← Array.index_usize contact.bytes i1
+        if i2 = 32#u8
+        then ok (core.result.Result.Err types.CoreError.ContactInvalid)
+        else
+          let ok1 ←
+            render.validate_contact_ascii_loop contact.bytes len true 0#usize
+          if ok1
+          then ok (core.result.Result.Ok ())
+          else ok (core.result.Result.Err types.CoreError.ContactInvalid)
+
+/-- [pulse_core::render::push_contact]: loop body 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 279:8-282:9 -/
+@[rust_loop_body]
+def render.push_contact_loop.body
+  (a : Array Std.U8 128#usize) (len : Std.Usize) (start : Std.Usize)
+  (a1 : Array Std.U8 1024#usize) (i : Std.Usize) :
+  Result (ControlFlow ((Array Std.U8 1024#usize) × Std.Usize) (Array Std.U8
+    1024#usize))
+  := do
+  if i < len
+  then
+    let i1 ← Array.index_usize a i
+    let i2 ← start + i
+    let a2 ← Array.update a1 i2 i1
+    let i3 ← i + 1#usize
+    ok (cont (a2, i3))
+  else ok (done a1)
+
+/-- [pulse_core::render::push_contact]: loop 0:
+    Source: 'crates/pulse-core/src/render.rs', lines 279:8-282:9 -/
+@[rust_loop]
+def render.push_contact_loop
+  (a : Array Std.U8 1024#usize) (a1 : Array Std.U8 128#usize) (len : Std.Usize)
+  (start : Std.Usize) (i : Std.Usize) :
+  Result (Array Std.U8 1024#usize)
+  := do
+  loop
+    (fun (a2, i1) => render.push_contact_loop.body a1 len start a2 i1)
+    (a, i)
+
+/-- [pulse_core::render::push_contact]:
+    Source: 'crates/pulse-core/src/render.rs', lines 274:0-285:1 -/
+def render.push_contact
+  (dst : types.RenderedGuide) (contact : types.ContactBuf) :
+  Result types.RenderedGuide
+  := do
+  let len ← lift (UScalar.cast .Usize contact.len)
+  let start ← lift (UScalar.cast .Usize dst.len)
+  if len <= types.MAX_CONTACT_BYTES
+  then
+    if start <= types.MAX_GUIDE_BYTES
+    then
+      let i ← types.MAX_GUIDE_BYTES - start
+      if i >= len
+      then
+        let a ←
+          render.push_contact_loop dst.buf contact.bytes len start 0#usize
+        let i1 ← start + len
+        let i2 ← lift (UScalar.cast .U16 i1)
+        ok { dst with buf := a, len := i2 }
+      else ok dst
+    else ok dst
+  else ok dst
+
+/-- [pulse_core::render::render_guide_block_with_landlord]:
+    Source: 'crates/pulse-core/src/render.rs', lines 289:0-341:1
+    Visibility: public -/
+def render.render_guide_block_with_landlord
+  (view : types.ProjectedView) (caller_label : types.LabelBuf)
+  (escalation_label : types.LabelBuf)
+  (peer_labels : Array types.LabelBuf 6#usize) (landlord_id : types.LabelBuf)
+  (primary_contact : types.ContactBuf) :
+  Result (core.result.Result types.RenderedGuide types.CoreError)
+  := do
+  let r ←
+    render.validate_render_inputs view caller_label escalation_label
+      peer_labels
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let r1 ← render.validate_label landlord_id
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      let r2 ← render.validate_contact_ascii primary_contact
+      let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+      match cf2 with
+      | core.ops.control_flow.ControlFlow.Continue _ =>
+        let a := Array.repeat 1024#usize 0#u8
+        let out ←
+          render.push_header
+            { buf := a, len := 0#u16, peer_count := view.guide_peer_count }
+        let out1 ← render.push_prefix12 out render.PREFIX_ME
+        let out2 ← render.push_label out1 caller_label
+        let out3 ← render.push_byte out2 10#u8
+        let out4 ← render.push_prefix12 out3 render.PREFIX_LANDLORD
+        let out5 ← render.push_label out4 landlord_id
+        let out6 ← render.push_byte out5 32#u8
+        let out7 ← render.push_byte out6 40#u8
+        let out8 ← render.push_contact out7 primary_contact
+        let out9 ← render.push_byte out8 41#u8
+        let out10 ← render.push_byte out9 10#u8
+        let out11 ←
+          if val
+          then
+            do
+            let out12 ←
+              if view.caller_is_guest
+              then render.push_prefix12 out10 render.PREFIX_GATEWAY
+              else render.push_prefix12 out10 render.PREFIX_SUPERVISOR
+            let out13 ← render.push_label out12 escalation_label
+            render.push_byte out13 10#u8
+          else ok out10
+        if view.caller_is_guest
+        then ok (core.result.Result.Ok out11)
+        else
+          if view.guide_peer_count > 0#u8
+          then
+            let out12 ← render.push_prefix12 out11 render.PREFIX_PEERS
+            let out13 ←
+              render.push_peer_list out12 peer_labels view.guide_peer_count
+            let out14 ←
+              if view.peers_truncated
+              then render.push_more_suffix out13
+              else ok out13
+            let out15 ← render.push_byte out14 10#u8
+            ok (core.result.Result.Ok out15)
+          else ok (core.result.Result.Ok out11)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          types.RenderedGuide (core.convert.FromSame types.CoreError) residual
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        types.RenderedGuide (core.convert.FromSame types.CoreError) residual
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      types.RenderedGuide (core.convert.FromSame types.CoreError) residual
+
+/-- [pulse_core::visibility::effective_observe_mask]:
+    Source: 'crates/pulse-core/src/visibility.rs', lines 13:0-33:1
+    Visibility: public -/
+def visibility.effective_observe_mask
+  (g : types.PolicyGraph) (caller : Std.U8) :
+  Result (core.result.Result Std.U64 types.CoreError)
+  := do
+  let r ← types.check_caller g caller
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue _ =>
+    let i ← types.valid_seat_mask g.seat_count
+    let i1 ← lift (~~~ g.revoked_mask)
+    let active ← lift (i &&& i1)
+    let self_bit ← types.bit_of caller
+    let caller_idx ← lift (UScalar.cast .Usize caller)
+    let b ← types.has_bit g.is_guest caller
+    if b
+    then
+      let gw ← Array.index_usize g.gateway_target caller_idx
+      if gw < g.seat_count
+      then
+        if gw != caller
+        then
+          let b1 ← types.has_bit g.is_gateway gw
+          if b1
+          then
+            let b2 ← types.has_bit active gw
+            if b2
+            then
+              let i2 ← Array.index_usize g.observe_grants caller_idx
+              let b3 ← types.has_bit i2 gw
+              if b3
+              then
+                let i3 ← types.bit_of gw
+                let i4 ← lift (self_bit ||| i3)
+                ok (core.result.Result.Ok i4)
+              else ok (core.result.Result.Ok self_bit)
+            else ok (core.result.Result.Ok self_bit)
+          else ok (core.result.Result.Ok self_bit)
+        else ok (core.result.Result.Ok self_bit)
+      else ok (core.result.Result.Ok self_bit)
+    else
+      let i2 ← Array.index_usize g.observe_grants caller_idx
+      let i3 ← lift (i2 &&& active)
+      let i4 ← lift (i3 ||| self_bit)
+      ok (core.result.Result.Ok i4)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      Std.U64 (core.convert.FromSame types.CoreError) residual
+
+/-- [pulse_core::routing::effective_message_mask]:
+    Source: 'crates/pulse-core/src/routing.rs', lines 10:0-14:1
+    Visibility: public -/
+def routing.effective_message_mask
+  (g : types.PolicyGraph) (caller : Std.U8) :
+  Result (core.result.Result Std.U64 types.CoreError)
+  := do
+  let r ← visibility.effective_observe_mask g caller
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let caller_idx ← lift (UScalar.cast .Usize caller)
+    let i ← Array.index_usize g.message_grants caller_idx
+    let i1 ← lift (val &&& i)
+    let i2 ← types.bit_of caller
+    let i3 ← lift (~~~ i2)
+    let i4 ← lift (i1 &&& i3)
+    ok (core.result.Result.Ok i4)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      Std.U64 (core.convert.FromSame types.CoreError) residual
+
+/-- [pulse_core::types::RouteMode]
+    Source: 'crates/pulse-core/src/types.rs', lines 42:0-46:1
+    Visibility: public -/
+@[discriminant isize]
+inductive types.RouteMode where
+| AskSupervisor : types.RouteMode
+| AskPeer : types.RouteMode
+| GatewayOnly : types.RouteMode
+
+/-- [pulse_core::types::RouteDecision]
+    Source: 'crates/pulse-core/src/types.rs', lines 88:0-92:1
+    Visibility: public -/
+structure types.RouteDecision where
+  caller : Std.U8
+  target : Std.U8
+  mode : types.RouteMode
+
+/-- [pulse_core::routing::check_route]:
+    Source: 'crates/pulse-core/src/routing.rs', lines 17:0-42:1
+    Visibility: public -/
+def routing.check_route
+  (g : types.PolicyGraph) (caller : Std.U8) (target : Std.U8) :
+  Result (core.result.Result types.RouteDecision types.CoreError)
+  := do
+  let r ← visibility.effective_observe_mask g caller
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let r1 ← routing.effective_message_mask g caller
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val1 =>
+      if target = caller
+      then ok (core.result.Result.Err types.CoreError.AccessDenied)
+      else
+        if target >= g.seat_count
+        then ok (core.result.Result.Err types.CoreError.AccessDenied)
+        else
+          let b ← types.has_bit val target
+          if b
+          then
+            let b1 ← types.has_bit val1 target
+            if b1
+            then
+              let b2 ← types.has_bit g.is_guest caller
+              if b2
+              then
+                ok (core.result.Result.Ok
+                  { caller, target, mode := types.RouteMode.GatewayOnly })
+              else
+                let i ← lift (UScalar.cast .Usize caller)
+                let i1 ← Array.index_usize g.supervisors i
+                if target = i1
+                then
+                  ok (core.result.Result.Ok
+                    { caller, target, mode := types.RouteMode.AskSupervisor })
+                else
+                  ok (core.result.Result.Ok
+                    { caller, target, mode := types.RouteMode.AskPeer })
+            else ok (core.result.Result.Err types.CoreError.RouteDenied)
+          else ok (core.result.Result.Err types.CoreError.AccessDenied)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        types.RouteDecision (core.convert.FromSame types.CoreError) residual
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      types.RouteDecision (core.convert.FromSame types.CoreError) residual
+
+/-- [pulse_core::routing::check_local_route]:
+    Source: 'crates/pulse-core/src/routing.rs', lines 45:0-70:1
+    Visibility: public -/
+def routing.check_local_route
+  (caller_is_guest : Bool) (target_is_self : Bool)
+  (target_matches_gateway : Bool) (target_is_supervisor : Bool)
+  (target_observed : Bool) (target_messageable : Bool) :
+  Result (core.result.Result types.RouteMode types.CoreError)
+  := do
+  if target_is_self
+  then ok (core.result.Result.Err types.CoreError.AccessDenied)
+  else
+    if caller_is_guest
+    then
+      if target_matches_gateway
+      then
+        if target_observed
+        then
+          if target_messageable
+          then ok (core.result.Result.Ok types.RouteMode.GatewayOnly)
+          else ok (core.result.Result.Err types.CoreError.AccessDenied)
+        else ok (core.result.Result.Err types.CoreError.AccessDenied)
+      else ok (core.result.Result.Err types.CoreError.AccessDenied)
+    else
+      if target_observed
+      then
+        if target_messageable
+        then
+          if target_is_supervisor
+          then ok (core.result.Result.Ok types.RouteMode.AskSupervisor)
+          else ok (core.result.Result.Ok types.RouteMode.AskPeer)
+        else ok (core.result.Result.Err types.CoreError.RouteDenied)
+      else ok (core.result.Result.Err types.CoreError.AccessDenied)
+
 /-- [pulse_core::types::EscalationPath]
-    Source: 'crates/pulse-core/src/types.rs', lines 72:0-77:1
+    Source: 'crates/pulse-core/src/types.rs', lines 79:0-84:1
     Visibility: public -/
 structure types.EscalationPath where
   hops : Array Std.U8 64#usize
@@ -1771,25 +2357,25 @@ def supervision.escalation_chain
     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
       types.EscalationPath (core.convert.FromSame types.CoreError) residual
 
-/-- [pulse_core::types::MAX_SEATS]
-    Source: 'crates/pulse-core/src/types.rs', lines 4:0-4:32
+/-- [pulse_core::types::MAX_LANDLORDS]
+    Source: 'crates/pulse-core/src/types.rs', lines 5:0-5:36
     Visibility: public -/
-@[global_simps, irreducible] def types.MAX_SEATS : Std.Usize := 64#usize
+@[global_simps, irreducible] def types.MAX_LANDLORDS : Std.Usize := 64#usize
 
 /-- [pulse_core::types::MAX_GUIDE_PEERS]
-    Source: 'crates/pulse-core/src/types.rs', lines 5:0-5:37
+    Source: 'crates/pulse-core/src/types.rs', lines 6:0-6:37
     Visibility: public -/
 @[global_simps, irreducible] def types.MAX_GUIDE_PEERS : Std.Usize := 6#usize
 
 /-- [pulse_core::types::{impl core::clone::Clone for pulse_core::types::CoreError}::clone]:
-    Source: 'crates/pulse-core/src/types.rs', lines 15:9-15:14
+    Source: 'crates/pulse-core/src/types.rs', lines 19:9-19:14
     Visibility: public -/
 def types.CoreError.Insts.CoreCloneClone.clone
   (self : types.CoreError) : Result types.CoreError := do
   ok self
 
 /-- Trait implementation: [pulse_core::types::{impl core::clone::Clone for pulse_core::types::CoreError}]
-    Source: 'crates/pulse-core/src/types.rs', lines 15:9-15:14 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 19:9-19:14 -/
 @[reducible]
 def types.CoreError.Insts.CoreCloneClone : core.clone.Clone types.CoreError
   := {
@@ -1797,7 +2383,7 @@ def types.CoreError.Insts.CoreCloneClone : core.clone.Clone types.CoreError
 }
 
 /-- Trait implementation: [pulse_core::types::{impl core::marker::Copy for pulse_core::types::CoreError}]
-    Source: 'crates/pulse-core/src/types.rs', lines 15:16-15:20 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 19:16-19:20 -/
 @[reducible]
 def types.CoreError.Insts.CoreMarkerCopy : core.marker.Copy types.CoreError
   := {
@@ -1805,14 +2391,14 @@ def types.CoreError.Insts.CoreMarkerCopy : core.marker.Copy types.CoreError
 }
 
 /-- [pulse_core::types::{impl core::clone::Clone for pulse_core::types::RouteMode}::clone]:
-    Source: 'crates/pulse-core/src/types.rs', lines 34:9-34:14
+    Source: 'crates/pulse-core/src/types.rs', lines 41:9-41:14
     Visibility: public -/
 def types.RouteMode.Insts.CoreCloneClone.clone
   (self : types.RouteMode) : Result types.RouteMode := do
   ok self
 
 /-- Trait implementation: [pulse_core::types::{impl core::clone::Clone for pulse_core::types::RouteMode}]
-    Source: 'crates/pulse-core/src/types.rs', lines 34:9-34:14 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 41:9-41:14 -/
 @[reducible]
 def types.RouteMode.Insts.CoreCloneClone : core.clone.Clone types.RouteMode
   := {
@@ -1820,7 +2406,7 @@ def types.RouteMode.Insts.CoreCloneClone : core.clone.Clone types.RouteMode
 }
 
 /-- Trait implementation: [pulse_core::types::{impl core::marker::Copy for pulse_core::types::RouteMode}]
-    Source: 'crates/pulse-core/src/types.rs', lines 34:16-34:20 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 41:16-41:20 -/
 @[reducible]
 def types.RouteMode.Insts.CoreMarkerCopy : core.marker.Copy types.RouteMode
   := {
@@ -1828,14 +2414,14 @@ def types.RouteMode.Insts.CoreMarkerCopy : core.marker.Copy types.RouteMode
 }
 
 /-- [pulse_core::types::{impl core::clone::Clone for pulse_core::types::PolicyGraph}::clone]:
-    Source: 'crates/pulse-core/src/types.rs', lines 42:9-42:14
+    Source: 'crates/pulse-core/src/types.rs', lines 49:9-49:14
     Visibility: public -/
 def types.PolicyGraph.Insts.CoreCloneClone.clone
   (self : types.PolicyGraph) : Result types.PolicyGraph := do
   ok self
 
 /-- Trait implementation: [pulse_core::types::{impl core::clone::Clone for pulse_core::types::PolicyGraph}]
-    Source: 'crates/pulse-core/src/types.rs', lines 42:9-42:14 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 49:9-49:14 -/
 @[reducible]
 def types.PolicyGraph.Insts.CoreCloneClone : core.clone.Clone types.PolicyGraph
   := {
@@ -1843,7 +2429,7 @@ def types.PolicyGraph.Insts.CoreCloneClone : core.clone.Clone types.PolicyGraph
 }
 
 /-- Trait implementation: [pulse_core::types::{impl core::marker::Copy for pulse_core::types::PolicyGraph}]
-    Source: 'crates/pulse-core/src/types.rs', lines 42:16-42:20 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 49:16-49:20 -/
 @[reducible]
 def types.PolicyGraph.Insts.CoreMarkerCopy : core.marker.Copy types.PolicyGraph
   := {
@@ -1851,14 +2437,14 @@ def types.PolicyGraph.Insts.CoreMarkerCopy : core.marker.Copy types.PolicyGraph
 }
 
 /-- [pulse_core::types::{impl core::clone::Clone for pulse_core::types::ProjectedView}::clone]:
-    Source: 'crates/pulse-core/src/types.rs', lines 55:9-55:14
+    Source: 'crates/pulse-core/src/types.rs', lines 62:9-62:14
     Visibility: public -/
 def types.ProjectedView.Insts.CoreCloneClone.clone
   (self : types.ProjectedView) : Result types.ProjectedView := do
   ok self
 
 /-- Trait implementation: [pulse_core::types::{impl core::clone::Clone for pulse_core::types::ProjectedView}]
-    Source: 'crates/pulse-core/src/types.rs', lines 55:9-55:14 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 62:9-62:14 -/
 @[reducible]
 def types.ProjectedView.Insts.CoreCloneClone : core.clone.Clone
   types.ProjectedView := {
@@ -1866,7 +2452,7 @@ def types.ProjectedView.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [pulse_core::types::{impl core::marker::Copy for pulse_core::types::ProjectedView}]
-    Source: 'crates/pulse-core/src/types.rs', lines 55:16-55:20 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 62:16-62:20 -/
 @[reducible]
 def types.ProjectedView.Insts.CoreMarkerCopy : core.marker.Copy
   types.ProjectedView := {
@@ -1874,14 +2460,14 @@ def types.ProjectedView.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [pulse_core::types::{impl core::clone::Clone for pulse_core::types::EscalationPath}::clone]:
-    Source: 'crates/pulse-core/src/types.rs', lines 71:9-71:14
+    Source: 'crates/pulse-core/src/types.rs', lines 78:9-78:14
     Visibility: public -/
 def types.EscalationPath.Insts.CoreCloneClone.clone
   (self : types.EscalationPath) : Result types.EscalationPath := do
   ok self
 
 /-- Trait implementation: [pulse_core::types::{impl core::clone::Clone for pulse_core::types::EscalationPath}]
-    Source: 'crates/pulse-core/src/types.rs', lines 71:9-71:14 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 78:9-78:14 -/
 @[reducible]
 def types.EscalationPath.Insts.CoreCloneClone : core.clone.Clone
   types.EscalationPath := {
@@ -1889,7 +2475,7 @@ def types.EscalationPath.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [pulse_core::types::{impl core::marker::Copy for pulse_core::types::EscalationPath}]
-    Source: 'crates/pulse-core/src/types.rs', lines 71:16-71:20 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 78:16-78:20 -/
 @[reducible]
 def types.EscalationPath.Insts.CoreMarkerCopy : core.marker.Copy
   types.EscalationPath := {
@@ -1897,14 +2483,14 @@ def types.EscalationPath.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [pulse_core::types::{impl core::clone::Clone for pulse_core::types::RouteDecision}::clone]:
-    Source: 'crates/pulse-core/src/types.rs', lines 80:9-80:14
+    Source: 'crates/pulse-core/src/types.rs', lines 87:9-87:14
     Visibility: public -/
 def types.RouteDecision.Insts.CoreCloneClone.clone
   (self : types.RouteDecision) : Result types.RouteDecision := do
   ok self
 
 /-- Trait implementation: [pulse_core::types::{impl core::clone::Clone for pulse_core::types::RouteDecision}]
-    Source: 'crates/pulse-core/src/types.rs', lines 80:9-80:14 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 87:9-87:14 -/
 @[reducible]
 def types.RouteDecision.Insts.CoreCloneClone : core.clone.Clone
   types.RouteDecision := {
@@ -1912,7 +2498,7 @@ def types.RouteDecision.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [pulse_core::types::{impl core::marker::Copy for pulse_core::types::RouteDecision}]
-    Source: 'crates/pulse-core/src/types.rs', lines 80:16-80:20 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 87:16-87:20 -/
 @[reducible]
 def types.RouteDecision.Insts.CoreMarkerCopy : core.marker.Copy
   types.RouteDecision := {
@@ -1920,35 +2506,81 @@ def types.RouteDecision.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [pulse_core::types::{impl core::clone::Clone for pulse_core::types::LabelBuf}::clone]:
-    Source: 'crates/pulse-core/src/types.rs', lines 88:9-88:14
+    Source: 'crates/pulse-core/src/types.rs', lines 95:9-95:14
     Visibility: public -/
 def types.LabelBuf.Insts.CoreCloneClone.clone
   (self : types.LabelBuf) : Result types.LabelBuf := do
   ok self
 
 /-- Trait implementation: [pulse_core::types::{impl core::clone::Clone for pulse_core::types::LabelBuf}]
-    Source: 'crates/pulse-core/src/types.rs', lines 88:9-88:14 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 95:9-95:14 -/
 @[reducible]
 def types.LabelBuf.Insts.CoreCloneClone : core.clone.Clone types.LabelBuf := {
   clone := types.LabelBuf.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [pulse_core::types::{impl core::marker::Copy for pulse_core::types::LabelBuf}]
-    Source: 'crates/pulse-core/src/types.rs', lines 88:16-88:20 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 95:16-95:20 -/
 @[reducible]
 def types.LabelBuf.Insts.CoreMarkerCopy : core.marker.Copy types.LabelBuf := {
   cloneInst := types.LabelBuf.Insts.CoreCloneClone
 }
 
+/-- [pulse_core::types::{impl core::clone::Clone for pulse_core::types::ContactBuf}::clone]:
+    Source: 'crates/pulse-core/src/types.rs', lines 102:9-102:14
+    Visibility: public -/
+def types.ContactBuf.Insts.CoreCloneClone.clone
+  (self : types.ContactBuf) : Result types.ContactBuf := do
+  ok self
+
+/-- Trait implementation: [pulse_core::types::{impl core::clone::Clone for pulse_core::types::ContactBuf}]
+    Source: 'crates/pulse-core/src/types.rs', lines 102:9-102:14 -/
+@[reducible]
+def types.ContactBuf.Insts.CoreCloneClone : core.clone.Clone types.ContactBuf
+  := {
+  clone := types.ContactBuf.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [pulse_core::types::{impl core::marker::Copy for pulse_core::types::ContactBuf}]
+    Source: 'crates/pulse-core/src/types.rs', lines 102:16-102:20 -/
+@[reducible]
+def types.ContactBuf.Insts.CoreMarkerCopy : core.marker.Copy types.ContactBuf
+  := {
+  cloneInst := types.ContactBuf.Insts.CoreCloneClone
+}
+
+/-- [pulse_core::types::{impl core::clone::Clone for pulse_core::types::LandlordResolution}::clone]:
+    Source: 'crates/pulse-core/src/types.rs', lines 109:9-109:14
+    Visibility: public -/
+def types.LandlordResolution.Insts.CoreCloneClone.clone
+  (self : types.LandlordResolution) : Result types.LandlordResolution := do
+  ok self
+
+/-- Trait implementation: [pulse_core::types::{impl core::clone::Clone for pulse_core::types::LandlordResolution}]
+    Source: 'crates/pulse-core/src/types.rs', lines 109:9-109:14 -/
+@[reducible]
+def types.LandlordResolution.Insts.CoreCloneClone : core.clone.Clone
+  types.LandlordResolution := {
+  clone := types.LandlordResolution.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [pulse_core::types::{impl core::marker::Copy for pulse_core::types::LandlordResolution}]
+    Source: 'crates/pulse-core/src/types.rs', lines 109:16-109:20 -/
+@[reducible]
+def types.LandlordResolution.Insts.CoreMarkerCopy : core.marker.Copy
+  types.LandlordResolution := {
+  cloneInst := types.LandlordResolution.Insts.CoreCloneClone
+}
+
 /-- [pulse_core::types::{impl core::clone::Clone for pulse_core::types::RenderedGuide}::clone]:
-    Source: 'crates/pulse-core/src/types.rs', lines 95:9-95:14
+    Source: 'crates/pulse-core/src/types.rs', lines 117:9-117:14
     Visibility: public -/
 def types.RenderedGuide.Insts.CoreCloneClone.clone
   (self : types.RenderedGuide) : Result types.RenderedGuide := do
   ok self
 
 /-- Trait implementation: [pulse_core::types::{impl core::clone::Clone for pulse_core::types::RenderedGuide}]
-    Source: 'crates/pulse-core/src/types.rs', lines 95:9-95:14 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 117:9-117:14 -/
 @[reducible]
 def types.RenderedGuide.Insts.CoreCloneClone : core.clone.Clone
   types.RenderedGuide := {
@@ -1956,7 +2588,7 @@ def types.RenderedGuide.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [pulse_core::types::{impl core::marker::Copy for pulse_core::types::RenderedGuide}]
-    Source: 'crates/pulse-core/src/types.rs', lines 95:16-95:20 -/
+    Source: 'crates/pulse-core/src/types.rs', lines 117:16-117:20 -/
 @[reducible]
 def types.RenderedGuide.Insts.CoreMarkerCopy : core.marker.Copy
   types.RenderedGuide := {

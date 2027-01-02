@@ -1,24 +1,31 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Barrier};
+use std::thread;
 
 use proptest::prelude::*;
 use pulse_cli::compiler::{
-    authorize_delivery_for_peer, build_compiled_policy, compile_store, load_and_verify_view,
-    load_seat_from_store, reconcile_store, revoke_seat, route_from_view,
+    authorize_delivery_for_peer, build_compiled_policy, compile_store,
+    compile_store_with_lock_hook, landlord_from_view, load_and_verify_view, load_seat_from_store,
+    parse_policy_toml, reconcile_store, revoke_seat, revoke_seat_with_lock_hook, route_from_view,
+    simulate_route,
 };
+use pulse_cli::custody::{DirHandle, next_tmp_seq_for_test};
 use pulse_cli::error::AppError;
 use pulse_cli::peercred::VerifiedPeerUid;
 use pulse_cli::schema::{
-    CallerSummary, ChannelEndpoint, ChannelKind, DeliveryRefusalCode, DirectoryViewV1,
-    ExecutionClass, GatewayBinding, GenerationMeta, GrantEntry, MAX_COMPILE_REVOCATIONS_BYTES,
-    MAX_POLICY_FILE_BYTES, MetaSeatRecord, PeerEntryV1, PrincipalBinding, PulsePolicy, Readiness, ReinstatementEntry,
-    RevocationLedger, SCHEMA_DIRECTORY_VIEW_V1, SCHEMA_DIRECTORY_VIEW_V2, SCHEMA_GENERATION_META,
-    SCHEMA_PULSE_POLICY, SCHEMA_REVOCATIONS, SCHEMA_STORE_CURRENT, SCHEMA_TOPOLOGY_EXPORT,
-    SeatClass, StoreCurrent, TopologyExport, TopologySeat, WireRouteMode,
+    CallerSummary, ChannelEndpoint, ChannelEndpointInput, ChannelEndpointV2, ChannelKind,
+    DeliveryRefusalCode, DirectoryViewV1, DirectoryViewV2, ExecutionClass, GatewayBinding,
+    GenerationMeta, GrantEntry, LandlordCardInput, LandlordChannelInput, LandlordChannelKind,
+    MAX_COMPILE_REVOCATIONS_BYTES, MAX_POLICY_FILE_BYTES, MetaSeatRecord, PeerEntryV1, PeerEntryV2,
+    PrincipalBinding, PulsePolicy, Readiness, ReinstatementEntry, RevocationLedger,
+    SCHEMA_DIRECTORY_VIEW_V1, SCHEMA_DIRECTORY_VIEW_V2, SCHEMA_DIRECTORY_VIEW_V3,
+    SCHEMA_GENERATION_META, SCHEMA_PULSE_POLICY, SCHEMA_REVOCATIONS, SCHEMA_STORE_CURRENT,
+    SCHEMA_TOPOLOGY_EXPORT, SeatClass, StoreCurrent, TopologyExport, TopologySeat, WireRouteMode,
 };
 use pulse_core::{MAX_GUIDE_BYTES, MAX_GUIDE_PEERS, NO_SEAT};
 
@@ -54,6 +61,56 @@ fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Box<dyn std::e
     fs::write(path, bytes)?;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
     Ok(())
+}
+
+fn default_internal_landlords(cooperative_shared: bool) -> BTreeMap<String, LandlordCardInput> {
+    let mut map = BTreeMap::new();
+    map.insert(
+        "owner-alice".to_string(),
+        LandlordCardInput {
+            display_name: "Alice Operator".to_string(),
+            role: Some("Fleet Lead".to_string()),
+            cooperative_shared,
+            channels: vec![
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Matrix,
+                    target: "@alice-human:example.invalid".to_string(),
+                    preferred: true,
+                },
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Email,
+                    target: "alice@example.invalid".to_string(),
+                    preferred: false,
+                },
+            ],
+        },
+    );
+    map
+}
+
+fn default_landlords_with_guest(cooperative_shared: bool) -> BTreeMap<String, LandlordCardInput> {
+    let mut map = default_internal_landlords(cooperative_shared);
+    map.insert(
+        "client-bob".to_string(),
+        LandlordCardInput {
+            display_name: "Bob External".to_string(),
+            role: Some("Guest Sponsor".to_string()),
+            cooperative_shared: false,
+            channels: vec![
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Email,
+                    target: "bob-public@guest.example".to_string(),
+                    preferred: true,
+                },
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Handle,
+                    target: "@bob_public".to_string(),
+                    preferred: false,
+                },
+            ],
+        },
+    );
+    map
 }
 
 fn normative_spec001_fixtures() -> (TopologyExport, PulsePolicy) {
@@ -97,6 +154,9 @@ fn normative_spec001_fixtures() -> (TopologyExport, PulsePolicy) {
     domains.insert("seat-alpha".to_string(), vec!["domain-core".to_string()]);
     let mut tools = BTreeMap::new();
     tools.insert("seat-alpha".to_string(), vec!["tool-cli".to_string()]);
+    let mut seat_landlords = BTreeMap::new();
+    seat_landlords.insert("seat-root".to_string(), "owner-alice".to_string());
+    seat_landlords.insert("seat-guest".to_string(), "client-bob".to_string());
     let policy = PulsePolicy {
         schema: SCHEMA_PULSE_POLICY.to_string(),
         policy_generation: 1,
@@ -105,6 +165,8 @@ fn normative_spec001_fixtures() -> (TopologyExport, PulsePolicy) {
         domains,
         tools,
         channels: BTreeMap::new(),
+        landlords: default_landlords_with_guest(false),
+        seat_landlords,
         grants: vec![
             GrantEntry {
                 from: "seat-alpha".to_string(),
@@ -174,6 +236,8 @@ fn cp_pol_001_topology_schema_bounds_and_hygiene() -> Result<(), Box<dyn std::er
             class: SeatClass::Operator,
         }],
     };
+    let mut single_seat_landlords = BTreeMap::new();
+    single_seat_landlords.insert("seat-00".to_string(), "owner-alice".to_string());
     let single_pol = PulsePolicy {
         schema: SCHEMA_PULSE_POLICY.to_string(),
         policy_generation: 1,
@@ -182,6 +246,8 @@ fn cp_pol_001_topology_schema_bounds_and_hygiene() -> Result<(), Box<dyn std::er
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
         channels: BTreeMap::new(),
+        landlords: default_internal_landlords(false),
+        seat_landlords: single_seat_landlords,
         grants: vec![],
         gateways: vec![],
         principals: vec![],
@@ -339,53 +405,107 @@ fn cp_pol_002_policy_toml_strict_parsing_and_custody() -> Result<(), Box<dyn std
         .ok_or("missing alpha peer")?;
     assert_eq!(alpha_peer.domains, vec!["dom-a", "dom-z"]);
     assert_eq!(alpha_peer.tools, vec!["tool-a", "tool-b"]);
-    // Default omitted [channels] entry yields [curator_host(seat_id)]
+    // Default omitted [channels] entry yields [curator_host(seat_id, preferred=true)]
     assert_eq!(
         alpha_peer.channels,
         vec![ChannelEndpoint {
             kind: ChannelKind::CuratorHost,
             target: "seat-alpha".to_string(),
+            preferred: true,
         }]
     );
+    assert_eq!(alpha_peer.preferred_channel.as_ref(), Some(&alpha_peer.channels[0]));
 
-    // Positive channel configuration: dual-channel priority order preserved (Matrix first,
-    // CuratorHost second), Room ID with uppercase & port boundaries 1/65535, max 4 endpoints,
-    // exact 128-byte Matrix target, and public Matrix gateway channels.
+    // Positive channel & landlord configuration:
+    // - explicit non-zero preferred index `[1]` preserved verbatim (order never re-sorted!)
+    // - 0 preferred input normalized to `[0].preferred = true`
+    // - Room ID with uppercase & port boundaries 1/65535, max 4 endpoints, exact 128B Matrix target
+    // - all 5 landlord contact kinds (`matrix | email | phone | handle | note`), exact 64B handle incl. `@`
     let target_128 = format!("@{}:{}.example", "a".repeat(64), "b".repeat(54));
     assert_eq!(target_128.len(), 128);
+    let handle_64 = format!("@{}", "h".repeat(63));
+    assert_eq!(handle_64.len(), 64);
     let mut chan_pol = policy.clone();
     chan_pol.channels.insert(
         "seat-root".to_string(),
         vec![
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: "@seat-root:fleet.example:1".to_string(),
+                preferred: false,
             },
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::CuratorHost,
                 target: "seat-root".to_string(),
+                preferred: true,
             },
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: "!Room_Root-1:fleet.example:65535".to_string(),
+                preferred: false,
             },
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: target_128.clone(),
+                preferred: false,
             },
         ],
     );
+    // 0 preferred marked -> normalizes index [0].preferred = true
     chan_pol.channels.insert(
         "seat-alpha".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
             target: "!AlphaRoom:fleet.example".to_string(),
+            preferred: false,
         }],
     );
-    chan_pol.gateways[0].channels = vec![ChannelEndpoint {
-        kind: ChannelKind::Matrix,
-        target: "!public-lobby:gateway.example".to_string(),
-    }];
+    chan_pol.gateways[0].channels = vec![
+        ChannelEndpointInput {
+            kind: ChannelKind::Matrix,
+            target: "!public-backup:gateway.example".to_string(),
+            preferred: false,
+        },
+        ChannelEndpointInput {
+            kind: ChannelKind::Matrix,
+            target: "!public-lobby:gateway.example".to_string(),
+            preferred: true,
+        },
+    ];
+    // Exercise all 5 landlord contact kinds + 64B handle incl. `@` + non-zero preferred index
+    chan_pol.landlords.insert(
+        "owner-all-kinds".to_string(),
+        LandlordCardInput {
+            display_name: "Dana Ops".to_string(),
+            role: Some("Primary Maintainer".to_string()),
+            cooperative_shared: false,
+            channels: vec![
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Phone,
+                    target: "+15550100100".to_string(),
+                    preferred: false,
+                },
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Handle,
+                    target: handle_64.clone(),
+                    preferred: true,
+                },
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Email,
+                    target: "dana.ops+alerts@ops-team.example.invalid".to_string(),
+                    preferred: false,
+                },
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Note,
+                    target: "Page on-call desk UTC 08:00-20:00".to_string(),
+                    preferred: false,
+                },
+            ],
+        },
+    );
+    chan_pol
+        .seat_landlords
+        .insert("seat-alpha".to_string(), "owner-all-kinds".to_string());
     let chan_compiled = build_compiled_policy(&topo, &chan_pol)?;
     let alpha_v = chan_compiled
         .seats
@@ -393,19 +513,29 @@ fn cp_pol_002_policy_toml_strict_parsing_and_custody() -> Result<(), Box<dyn std
         .find(|s| s.id == "seat-alpha")
         .and_then(|s| s.view.as_ref())
         .ok_or("missing alpha view")?;
-    // Priority order strictly preserved (Matrix first, CuratorHost second, then Room ID & 128B)
+    // Priority order strictly preserved AND explicit non-zero preferred index [1] preserved!
     assert_eq!(alpha_v.supervisor_channels.len(), 4);
     assert_eq!(alpha_v.supervisor_channels[0].kind, ChannelKind::Matrix);
-    assert_eq!(
-        alpha_v.supervisor_channels[0].target,
-        "@seat-root:fleet.example:1"
-    );
+    assert!(!alpha_v.supervisor_channels[0].preferred);
     assert_eq!(
         alpha_v.supervisor_channels[1].kind,
         ChannelKind::CuratorHost
     );
     assert_eq!(alpha_v.supervisor_channels[1].target, "seat-root");
+    assert!(alpha_v.supervisor_channels[1].preferred);
+    assert_eq!(
+        alpha_v.supervisor_preferred_channel.as_ref(),
+        Some(&alpha_v.supervisor_channels[1])
+    );
     assert_eq!(alpha_v.supervisor_channels[3].target, target_128);
+    let alpha_lv = alpha_v.landlord.as_ref().ok_or("missing alpha landlord")?;
+    assert_eq!(alpha_lv.id, "owner-all-kinds");
+    assert!(!alpha_lv.inherited);
+    assert_eq!(alpha_lv.source_seat.as_deref(), Some("seat-alpha"));
+    assert_eq!(alpha_lv.preferred_channel.kind, LandlordChannelKind::Handle);
+    assert_eq!(alpha_lv.preferred_channel.target, handle_64);
+    assert!(alpha_lv.preferred_channel.preferred);
+    assert_eq!(alpha_lv.channels.len(), 4);
     let guest_v = chan_compiled
         .seats
         .iter()
@@ -413,16 +543,15 @@ fn cp_pol_002_policy_toml_strict_parsing_and_custody() -> Result<(), Box<dyn std
         .and_then(|s| s.view.as_ref())
         .ok_or("missing guest view")?;
     assert_eq!(
-        guest_v.gateway.as_ref().map(|g| g.channels.as_slice()),
-        Some(
-            &[ChannelEndpoint {
-                kind: ChannelKind::Matrix,
-                target: "!public-lobby:gateway.example".to_string(),
-            }][..]
-        )
+        guest_v.gateway.as_ref().and_then(|g| g.preferred_channel.as_ref()),
+        Some(&ChannelEndpoint {
+            kind: ChannelKind::Matrix,
+            target: "!public-lobby:gateway.example".to_string(),
+            preferred: true,
+        })
     );
 
-    // Negative channel tests:
+    // Negative channel & preferred tests:
     // 1. Explicit empty [] fails
     let mut empty_ch = policy.clone();
     empty_ch.channels.insert("seat-alpha".to_string(), vec![]);
@@ -431,30 +560,74 @@ fn cp_pol_002_policy_toml_strict_parsing_and_custody() -> Result<(), Box<dyn std
         Some(AppError::PolicyInvalid)
     );
 
+    // 1b. >1 preferred on seat channels or gateway channels fails PolicyInvalid
+    let mut two_pref_seat = policy.clone();
+    two_pref_seat.channels.insert(
+        "seat-alpha".to_string(),
+        vec![
+            ChannelEndpointInput {
+                kind: ChannelKind::CuratorHost,
+                target: "seat-alpha".to_string(),
+                preferred: true,
+            },
+            ChannelEndpointInput {
+                kind: ChannelKind::Matrix,
+                target: "@a1:fleet.example".to_string(),
+                preferred: true,
+            },
+        ],
+    );
+    assert_eq!(
+        build_compiled_policy(&topo, &two_pref_seat).err(),
+        Some(AppError::PolicyInvalid)
+    );
+    let mut two_pref_gw = policy.clone();
+    two_pref_gw.gateways[0].channels = vec![
+        ChannelEndpointInput {
+            kind: ChannelKind::Matrix,
+            target: "!gw1:gateway.example".to_string(),
+            preferred: true,
+        },
+        ChannelEndpointInput {
+            kind: ChannelKind::Matrix,
+            target: "!gw2:gateway.example".to_string(),
+            preferred: true,
+        },
+    ];
+    assert_eq!(
+        build_compiled_policy(&topo, &two_pref_gw).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
     // 2. 5 endpoints (> MAX_CHANNELS_PER_SEAT=4) fails
     let mut five_ch = policy.clone();
     five_ch.channels.insert(
         "seat-alpha".to_string(),
         vec![
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::CuratorHost,
                 target: "seat-alpha".to_string(),
+                preferred: true,
             },
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: "@a1:fleet.example".to_string(),
+                preferred: false,
             },
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: "@a2:fleet.example".to_string(),
+                preferred: false,
             },
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: "@a3:fleet.example".to_string(),
+                preferred: false,
             },
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: "@a4:fleet.example".to_string(),
+                preferred: false,
             },
         ],
     );
@@ -468,13 +641,15 @@ fn cp_pol_002_policy_toml_strict_parsing_and_custody() -> Result<(), Box<dyn std
     dup_ch.channels.insert(
         "seat-alpha".to_string(),
         vec![
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: "@a1:fleet.example".to_string(),
+                preferred: true,
             },
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: "@a1:fleet.example".to_string(),
+                preferred: false,
             },
         ],
     );
@@ -487,9 +662,10 @@ fn cp_pol_002_policy_toml_strict_parsing_and_custody() -> Result<(), Box<dyn std
     let mut unknown_ch = policy.clone();
     unknown_ch.channels.insert(
         "seat-ghost".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
             target: "@ghost:fleet.example".to_string(),
+            preferred: true,
         }],
     );
     assert_eq!(
@@ -501,9 +677,10 @@ fn cp_pol_002_policy_toml_strict_parsing_and_custody() -> Result<(), Box<dyn std
     let mut mismatch_host = policy.clone();
     mismatch_host.channels.insert(
         "seat-alpha".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::CuratorHost,
             target: "seat-root".to_string(),
+            preferred: true,
         }],
     );
     assert_eq!(
@@ -513,9 +690,10 @@ fn cp_pol_002_policy_toml_strict_parsing_and_custody() -> Result<(), Box<dyn std
     let mut overlong_host = policy.clone();
     overlong_host.channels.insert(
         "seat-alpha".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::CuratorHost,
             target: "a".repeat(65),
+            preferred: true,
         }],
     );
     assert_eq!(
@@ -523,8 +701,7 @@ fn cp_pol_002_policy_toml_strict_parsing_and_custody() -> Result<(), Box<dyn std
         Some(AppError::LabelInvalid)
     );
 
-    // 6. Malformed Matrix targets: 129B, 64B DNS label, IPv4, ports 0/65536/08448,
-    // control/ANSI/newlines/whitespace/URL delimiters/creds/traversal/single-label host
+    // 6. Malformed Matrix targets
     let target_129 = format!("@{}:{}.example", "a".repeat(64), "b".repeat(55));
     assert_eq!(target_129.len(), 129);
     let dns_label_64 = format!("@a:{}.example", "b".repeat(64));
@@ -562,9 +739,10 @@ fn cp_pol_002_policy_toml_strict_parsing_and_custody() -> Result<(), Box<dyn std
         let mut bad_pol = policy.clone();
         bad_pol.channels.insert(
             "seat-alpha".to_string(),
-            vec![ChannelEndpoint {
+            vec![ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: bad.to_string(),
+                preferred: true,
             }],
         );
         assert_eq!(
@@ -574,15 +752,299 @@ fn cp_pol_002_policy_toml_strict_parsing_and_custody() -> Result<(), Box<dyn std
         );
     }
 
-    // 7. Guest gateway channel rules: curator_host forbidden, internal seat ID substring
-    // in localpart OR DNS server name forbidden, and public/private Matrix overlap forbidden!
+    // 7. Landlord validation & contextual TOML parsing refusals:
+    // (a) Contextual TOML parser returns LandlordInvalid on unknown contact kind or malformed [landlords]
+    let bad_kind_toml = r#"
+schema = "pulse-policy/v1"
+policy_generation = 1
+[landlords.owner-bad]
+display_name = "Bad Kind"
+channels = [{ kind = "sms", target = "+15550100100" }]
+"#;
+    assert_eq!(
+        parse_policy_toml(bad_kind_toml).err(),
+        Some(AppError::LandlordInvalid)
+    );
+    let bad_field_toml = r#"
+schema = "pulse-policy/v1"
+policy_generation = 1
+[landlords.owner-bad]
+display_name = "Bad Field"
+rogue = true
+channels = [{ kind = "email", target = "bad@example.invalid" }]
+"#;
+    assert_eq!(
+        parse_policy_toml(bad_field_toml).err(),
+        Some(AppError::LandlordInvalid)
+    );
+
+    // (b) LandlordMissing: root without landlord, active guest without direct landlord
+    let mut missing_root_ll = policy.clone();
+    missing_root_ll.seat_landlords.remove("seat-root");
+    assert_eq!(
+        build_compiled_policy(&topo, &missing_root_ll).err(),
+        Some(AppError::LandlordMissing)
+    );
+    let mut missing_guest_ll = policy.clone();
+    missing_guest_ll.seat_landlords.remove("seat-guest");
+    assert_eq!(
+        build_compiled_policy(&topo, &missing_guest_ll).err(),
+        Some(AppError::LandlordMissing)
+    );
+
+    // (c) LandlordUnknown: [seat_landlords] referencing undeclared landlord
+    let mut unknown_ll = policy.clone();
+    unknown_ll
+        .seat_landlords
+        .insert("seat-alpha".to_string(), "owner-ghost".to_string());
+    assert_eq!(
+        build_compiled_policy(&topo, &unknown_ll).err(),
+        Some(AppError::LandlordUnknown)
+    );
+
+    // (d) LandlordInvalid: >64 landlords, 0 or 5 contacts, duplicate contacts, >1 preferred,
+    // bad email / phone / handle (incl. 65B handle) / note / display_name / role
+    let mut over64_ll = policy.clone();
+    for i in 0..65usize {
+        over64_ll.landlords.insert(
+            format!("ll-{i:02}"),
+            LandlordCardInput {
+                display_name: format!("Owner {i:02}"),
+                role: None,
+                cooperative_shared: false,
+                channels: vec![LandlordChannelInput {
+                    kind: LandlordChannelKind::Email,
+                    target: format!("owner{i:02}@example.invalid"),
+                    preferred: true,
+                }],
+            },
+        );
+    }
+    assert_eq!(
+        build_compiled_policy(&topo, &over64_ll).err(),
+        Some(AppError::LandlordInvalid)
+    );
+
+    let mut two_pref_ll = policy.clone();
+    two_pref_ll
+        .landlords
+        .get_mut("owner-alice")
+        .ok_or("missing owner-alice")?
+        .channels[1]
+        .preferred = true;
+    assert_eq!(
+        build_compiled_policy(&topo, &two_pref_ll).err(),
+        Some(AppError::LandlordInvalid)
+    );
+
+    let mut five_ch_ll = policy.clone();
+    five_ch_ll
+        .landlords
+        .get_mut("owner-alice")
+        .ok_or("missing owner-alice")?
+        .channels = (0..5)
+        .map(|i| LandlordChannelInput {
+            kind: LandlordChannelKind::Email,
+            target: format!("a{i}@example.invalid"),
+            preferred: i == 0,
+        })
+        .collect();
+    assert_eq!(
+        build_compiled_policy(&topo, &five_ch_ll).err(),
+        Some(AppError::LandlordInvalid)
+    );
+
+    let handle_65 = format!("@{}", "h".repeat(64));
+    assert_eq!(handle_65.len(), 65);
+    let note_129 = "n".repeat(129);
+    let bad_contacts: &[(LandlordChannelKind, &str)] = &[
+        (LandlordChannelKind::Email, "bad@127.0.0.1"),
+        (LandlordChannelKind::Email, "bad@localhost"),
+        (LandlordChannelKind::Email, "bad@foo.1"),
+        (LandlordChannelKind::Email, ".bad@example.invalid"),
+        (LandlordChannelKind::Email, "a..b@example.invalid"),
+        (LandlordChannelKind::Email, "a@b@example.invalid"),
+        (LandlordChannelKind::Phone, "+01234567"),
+        (LandlordChannelKind::Phone, "15550100100"),
+        (LandlordChannelKind::Phone, "+123456"),
+        (LandlordChannelKind::Phone, "+1234567890123456"),
+        (LandlordChannelKind::Phone, "+1-555-0100"),
+        (LandlordChannelKind::Handle, "@"),
+        (LandlordChannelKind::Handle, "@@double"),
+        (LandlordChannelKind::Handle, "@bad..handle"),
+        (LandlordChannelKind::Handle, "@bad handle"),
+        (LandlordChannelKind::Handle, "https://bad.example"),
+        (LandlordChannelKind::Handle, "@bad?q=1"),
+        (LandlordChannelKind::Handle, handle_65.as_str()),
+        (LandlordChannelKind::Note, ""),
+        (LandlordChannelKind::Note, " leading"),
+        (LandlordChannelKind::Note, "bad(paren)"),
+        (LandlordChannelKind::Note, "bad,comma"),
+        (LandlordChannelKind::Note, note_129.as_str()),
+    ];
+    for &(kind, target) in bad_contacts {
+        let mut bad_c = policy.clone();
+        bad_c.landlords.insert(
+            "owner-bad".to_string(),
+            LandlordCardInput {
+                display_name: "Bad Contact".to_string(),
+                role: None,
+                cooperative_shared: false,
+                channels: vec![LandlordChannelInput {
+                    kind,
+                    target: target.to_string(),
+                    preferred: true,
+                }],
+            },
+        );
+        assert_eq!(
+            build_compiled_policy(&topo, &bad_c).err(),
+            Some(AppError::LandlordInvalid),
+            "expected LandlordInvalid for {kind:?} {target:?}"
+        );
+    }
+
+    // (e) Active guest without explicit Guest principal binding refused PolicyInvalid on v3
+    let mut unbound_guest = policy.clone();
+    unbound_guest.principals.retain(|p| p.seat != "seat-guest");
+    assert_eq!(
+        build_compiled_policy(&topo, &unbound_guest).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // (f) Universal zero seat-ID / agent-endpoint hygiene across ALL landlord cards & fields
+    //     (including observe-only handle and unused landlord cards!)
+    let mut seat_id_in_handle = policy.clone();
+    seat_id_in_handle.landlords.insert(
+        "unused-leak".to_string(),
+        LandlordCardInput {
+            display_name: "Unused Card".to_string(),
+            role: None,
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Handle,
+                target: "@ops_seat-alpha".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    assert_eq!(
+        build_compiled_policy(&topo, &seat_id_in_handle).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    let mut agent_ep_in_note = policy.clone();
+    agent_ep_in_note.channels.insert(
+        "seat-alpha".to_string(),
+        vec![ChannelEndpointInput {
+            kind: ChannelKind::Matrix,
+            target: "@agent-alpha:fleet.example".to_string(),
+            preferred: true,
+        }],
+    );
+    agent_ep_in_note.landlords.insert(
+        "unused-ep-leak".to_string(),
+        LandlordCardInput {
+            display_name: "Unused Card".to_string(),
+            role: None,
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Note,
+                target: "Ping @agent-alpha:fleet.example for ops".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    assert_eq!(
+        build_compiled_policy(&topo, &agent_ep_in_note).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // 8. Guest & public gateway disjointness (including cross-kind landlord contact overlap,
+    //    GatewayBinding.alias overlap, and revoked internal landlord assignment!)
     let mut gw_host = policy.clone();
-    gw_host.gateways[0].channels = vec![ChannelEndpoint {
+    gw_host.gateways[0].channels = vec![ChannelEndpointInput {
         kind: ChannelKind::CuratorHost,
         target: "seat-gw".to_string(),
+        preferred: true,
     }];
     assert_eq!(
         build_compiled_policy(&topo, &gw_host).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // Guest sharing internal landlord ID refused
+    let mut guest_shared_ll = policy.clone();
+    guest_shared_ll
+        .seat_landlords
+        .insert("seat-guest".to_string(), "owner-alice".to_string());
+    assert_eq!(
+        build_compiled_policy(&topo, &guest_shared_ll).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // Cross-kind overlap: guest note/display_name mentions internal landlord email/handle/ID
+    let mut guest_cross_kind = policy.clone();
+    guest_cross_kind
+        .landlords
+        .get_mut("client-bob")
+        .ok_or("client-bob")?
+        .channels
+        .push(LandlordChannelInput {
+            kind: LandlordChannelKind::Note,
+            target: "Escalate via ALICE@EXAMPLE.INVALID".to_string(),
+            preferred: false,
+        });
+    assert_eq!(
+        build_compiled_policy(&topo, &guest_cross_kind).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // Revoked internal seat's direct landlord is STILL protected against guest overlap!
+    let mut rev_topo = topo.clone();
+    rev_topo.seats.push(TopologySeat {
+        id: "seat-rev-int".to_string(),
+        supervisor: Some("seat-root".to_string()),
+        class: SeatClass::Worker,
+    });
+    let mut rev_overlap_pol = policy.clone();
+    rev_overlap_pol.revoked.push("seat-rev-int".to_string());
+    rev_overlap_pol.landlords.insert(
+        "owner-retired".to_string(),
+        LandlordCardInput {
+            display_name: "Retired Owner".to_string(),
+            role: None,
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Phone,
+                target: "+15550199999".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    rev_overlap_pol
+        .seat_landlords
+        .insert("seat-rev-int".to_string(), "owner-retired".to_string());
+    rev_overlap_pol
+        .landlords
+        .get_mut("client-bob")
+        .ok_or("client-bob")?
+        .channels
+        .push(LandlordChannelInput {
+            kind: LandlordChannelKind::Note,
+            target: "Call +15550199999".to_string(),
+            preferred: false,
+        });
+    assert_eq!(
+        build_compiled_policy(&rev_topo, &rev_overlap_pol).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // GatewayBinding.alias overlapping internal landlord ID refused
+    let mut gw_alias_ll = policy.clone();
+    gw_alias_ll.gateways[0].alias = "pub-owner-alice".to_string();
+    assert_eq!(
+        build_compiled_policy(&topo, &gw_alias_ll).err(),
         Some(AppError::PolicyInvalid)
     );
 
@@ -593,11 +1055,14 @@ fn cp_pol_002_policy_toml_strict_parsing_and_custody() -> Result<(), Box<dyn std
         "!help:seat-gw.public.example:8448",
         "@seat-alpha:public.example",
         "@help:seat-root.public.example",
+        "@owner-alice:public.example",
+        "@alice-human:example.invalid",
     ] {
         let mut bad_gw = policy.clone();
-        bad_gw.gateways[0].channels = vec![ChannelEndpoint {
+        bad_gw.gateways[0].channels = vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
             target: leaky_gw.to_string(),
+            preferred: true,
         }];
         assert_eq!(
             build_compiled_policy(&topo, &bad_gw).err(),
@@ -609,14 +1074,16 @@ fn cp_pol_002_policy_toml_strict_parsing_and_custody() -> Result<(), Box<dyn std
     let mut overlap_gw = policy.clone();
     overlap_gw.channels.insert(
         "seat-alpha".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
             target: "!Shared-Room:fleet.example".to_string(),
+            preferred: true,
         }],
     );
-    overlap_gw.gateways[0].channels = vec![ChannelEndpoint {
+    overlap_gw.gateways[0].channels = vec![ChannelEndpointInput {
         kind: ChannelKind::Matrix,
         target: "!shared-room:fleet.example".to_string(),
+        preferred: true,
     }];
     assert_eq!(
         build_compiled_policy(&topo, &overlap_gw).err(),
@@ -696,16 +1163,40 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
     // workers, gateways, and guests, then exhaustively verify all 64x64 = 4,096 pairs.
     let mut seats = Vec::with_capacity(64);
     let mut contours: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut channels: BTreeMap<String, Vec<ChannelEndpoint>> = BTreeMap::new();
+    let mut channels: BTreeMap<String, Vec<ChannelEndpointInput>> = BTreeMap::new();
+    let mut landlords: BTreeMap<String, LandlordCardInput> = default_internal_landlords(false);
+    let mut seat_landlords: BTreeMap<String, String> = BTreeMap::new();
     let mut grants = Vec::new();
     let mut gateways = Vec::new();
     let mut principals = Vec::new();
 
+    seat_landlords.insert("seat-00".to_string(), "owner-alice".to_string());
+    landlords.insert(
+        "owner-lead-odd".to_string(),
+        LandlordCardInput {
+            display_name: "Odd Lead Owner".to_string(),
+            role: Some("Contour Lead".to_string()),
+            cooperative_shared: false,
+            channels: vec![
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Email,
+                    target: "odd-lead@example.invalid".to_string(),
+                    preferred: false,
+                },
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Phone,
+                    target: "+15550100200".to_string(),
+                    preferred: true,
+                },
+            ],
+        },
+    );
+
     // Seat layout:
-    // 0: operator root
-    // 1..=7: contour leads supervised by 0
+    // 0: operator root (direct owner-alice)
+    // 1..=7: contour leads supervised by 0 (odd leads have direct owner-lead-odd, even inherit owner-alice)
     // 8..=15: gateways supervised by lead (i % 7 + 1)
-    // 16..=23: guests bound to gateway (8 + (i - 16))
+    // 16..=23: guests bound to gateway (8 + (i - 16)), each with disjoint guest-sponsor-XX
     // 24..=63: workers supervised by lead (1 + (i % 7))
     for i in 0..64usize {
         let id = format!("seat-{i:02}");
@@ -716,22 +1207,25 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
             channels.insert(
                 id.clone(),
                 vec![
-                    ChannelEndpoint {
+                    ChannelEndpointInput {
                         kind: ChannelKind::Matrix,
                         target: format!("@s{i:02}:fleet.example"),
+                        preferred: false,
                     },
-                    ChannelEndpoint {
+                    ChannelEndpointInput {
                         kind: ChannelKind::CuratorHost,
                         target: id.clone(),
+                        preferred: true,
                     },
                 ],
             );
         } else if i % 3 == 2 {
             channels.insert(
                 id.clone(),
-                vec![ChannelEndpoint {
+                vec![ChannelEndpointInput {
                     kind: ChannelKind::Matrix,
                     target: format!("!room-{i:02}:fleet.example"),
+                    preferred: false,
                 }],
             );
         }
@@ -739,6 +1233,9 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
         let (class, supervisor, exec_class) = if i == 0 {
             (SeatClass::Operator, None, ExecutionClass::Owner)
         } else if i <= 7 {
+            if i % 2 == 1 {
+                seat_landlords.insert(id.clone(), "owner-lead-odd".to_string());
+            }
             (
                 SeatClass::Lead,
                 Some("seat-00".to_string()),
@@ -748,6 +1245,21 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
             let lead = format!("seat-{:02}", 1 + (i % 7));
             (SeatClass::Gateway, Some(lead), ExecutionClass::IsolatedWorker)
         } else if i <= 23 {
+            let g_ll = format!("guest-sponsor-{:02}", i - 16);
+            landlords.insert(
+                g_ll.clone(),
+                LandlordCardInput {
+                    display_name: format!("Guest Sponsor {:02}", i - 16),
+                    role: Some("External Sponsor".to_string()),
+                    cooperative_shared: false,
+                    channels: vec![LandlordChannelInput {
+                        kind: LandlordChannelKind::Email,
+                        target: format!("sponsor-{:02}@guest.example", i - 16),
+                        preferred: true,
+                    }],
+                },
+            );
+            seat_landlords.insert(id.clone(), g_ll);
             (
                 SeatClass::Guest,
                 Some("seat-00".to_string()),
@@ -776,9 +1288,10 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
                 guest: id.clone(),
                 gateway: gw_id.clone(),
                 alias,
-                channels: vec![ChannelEndpoint {
+                channels: vec![ChannelEndpointInput {
                     kind: ChannelKind::Matrix,
                     target: format!("!public-lobby-{:02}:gateway.example", i - 16),
+                    preferred: true,
                 }],
             });
             grants.push(GrantEntry {
@@ -835,6 +1348,8 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
         channels: channels.clone(),
+        landlords,
+        seat_landlords,
         grants: grants.clone(),
         gateways: gateways.clone(),
         principals,
@@ -845,15 +1360,55 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
     assert_eq!(compiled.seats.len(), 64);
 
     let expected_seat_channels = |seat_id: &str| -> Vec<ChannelEndpoint> {
-        channels.get(seat_id).cloned().unwrap_or_else(|| {
+        if let Some(inputs) = channels.get(seat_id) {
+            let pref_cnt = inputs.iter().filter(|e| e.preferred).count();
+            inputs
+                .iter()
+                .enumerate()
+                .map(|(idx, ep)| ChannelEndpoint {
+                    kind: ep.kind,
+                    target: ep.target.clone(),
+                    preferred: if pref_cnt == 0 { idx == 0 } else { ep.preferred },
+                })
+                .collect()
+        } else {
             vec![ChannelEndpoint {
                 kind: ChannelKind::CuratorHost,
                 target: seat_id.to_string(),
+                preferred: true,
             }]
-        })
+        }
     };
 
-    // Exhaustive oracle over all 64 x 64 = 4,096 pairs including channel projections
+    // Independent oracle for effective landlord (id, preferred_contact_target, inherited)
+    // computed strictly from topology supervision links + policy.seat_landlords + policy.landlords.
+    let topo_by_id: BTreeMap<&str, &TopologySeat> =
+        topo.seats.iter().map(|s| (s.id.as_str(), s)).collect();
+    let expected_landlord_pref = |ll_id: &str| -> String {
+        let card = &policy.landlords[ll_id];
+        card.channels
+            .iter()
+            .find(|c| c.preferred)
+            .unwrap_or(&card.channels[0])
+            .target
+            .clone()
+    };
+    let expected_effective_landlord =
+        |seat_id: &str| -> Result<(String, String, bool), &'static str> {
+            let mut cur = seat_id;
+            let mut inherited = false;
+            loop {
+                if let Some(ll_id) = policy.seat_landlords.get(cur) {
+                    return Ok((ll_id.clone(), expected_landlord_pref(ll_id), inherited));
+                }
+                let rec = topo_by_id.get(cur).ok_or("missing topology seat")?;
+                assert_ne!(rec.class, SeatClass::Guest);
+                cur = rec.supervisor.as_deref().ok_or("non-root must have supervisor")?;
+                inherited = true;
+            }
+        };
+
+    // Exhaustive oracle over all 64 x 64 = 4,096 pairs including channel & landlord projections
     let mut explicit_obs = [[false; 64]; 64];
     let mut explicit_msg = [[false; 64]; 64];
     for g in &grants {
@@ -868,16 +1423,69 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
         let c_usize = usize::from(c);
         let c_seat = &compiled.seats[c_usize];
         let c_view = c_seat.view.as_ref().ok_or("active view")?;
-        if let Some(sup) = &c_view.supervisor {
+        let topo_rec = topo_by_id
+            .get(c_seat.id.as_str())
+            .ok_or("missing topology seat")?;
+        let expected_sup: Option<String> = if topo_rec.class == SeatClass::Guest {
+            None
+        } else {
+            topo_rec.supervisor.clone()
+        };
+        assert_eq!(c_view.supervisor, expected_sup);
+
+        let (exp_c_id, exp_c_pref, exp_c_inh) = expected_effective_landlord(&c_seat.id)?;
+        let exp_c_src = if !exp_c_inh {
+            Some(c_seat.id.clone())
+        } else if let Some(sup) = &expected_sup {
+            let (_, _, sup_inh) = expected_effective_landlord(sup)?;
+            if !sup_inh { Some(sup.clone()) } else { None }
+        } else {
+            None
+        };
+        let caller_lv = c_view.landlord.as_ref().ok_or("caller landlord")?;
+        assert_eq!(caller_lv.id, exp_c_id);
+        assert_eq!(caller_lv.preferred_channel.target, exp_c_pref);
+        assert_eq!(caller_lv.inherited, exp_c_inh);
+        assert_eq!(caller_lv.source_seat, exp_c_src);
+
+        if let Some(sup) = &expected_sup {
             assert_eq!(c_view.supervisor_channels, expected_seat_channels(sup));
+            let (exp_s_id, exp_s_pref, exp_s_inh) = expected_effective_landlord(sup)?;
+            let sup_lv = c_view
+                .supervisor_landlord
+                .as_ref()
+                .ok_or("supervisor landlord")?;
+            assert_eq!(sup_lv.id, exp_s_id);
+            assert_eq!(sup_lv.preferred_channel.target, exp_s_pref);
+            assert_eq!(sup_lv.inherited, exp_s_inh);
+            assert_eq!(
+                sup_lv.source_seat,
+                if !exp_s_inh { Some(sup.clone()) } else { None }
+            );
         } else {
             assert!(c_view.supervisor_channels.is_empty());
+            assert!(c_view.supervisor_landlord.is_none());
         }
         for peer in &c_view.peers {
+            let (exp_p_id, exp_p_pref, exp_p_inh) = expected_effective_landlord(&peer.seat)?;
+            let peer_lv = peer.landlord.as_ref().ok_or("peer landlord")?;
+            assert_eq!(peer_lv.id, exp_p_id);
+            assert_eq!(peer_lv.preferred_channel.target, exp_p_pref);
+            assert_eq!(peer_lv.inherited, exp_p_inh);
+            assert_eq!(
+                peer_lv.source_seat,
+                if !exp_p_inh {
+                    Some(peer.seat.clone())
+                } else {
+                    None
+                }
+            );
             if peer.can_message {
                 assert_eq!(peer.channels, expected_seat_channels(&peer.seat));
+                assert!(peer.preferred_channel.is_some());
             } else {
                 assert!(peer.channels.is_empty());
+                assert!(peer.preferred_channel.is_none());
             }
         }
         let obs_mask = pulse_core::visibility::effective_observe_mask(&compiled.graph, c)
@@ -908,6 +1516,29 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
                 t_seat.id.as_str()
             };
             let local_route = route_from_view(c_view, local_target);
+            let local_ll = landlord_from_view(c_view, local_target);
+
+            // Exhaustive landlord query oracle across all 4,096 pairs (including observe-only & self!)
+            if c == t {
+                let ll_out = local_ll?;
+                assert_eq!(&ll_out.landlord, caller_lv);
+            } else if !expected_obs || c_seat.class == SeatClass::Guest {
+                assert_eq!(local_ll.err(), Some(AppError::AccessDenied));
+            } else {
+                let ll_out = local_ll?;
+                let (exp_t_id, exp_t_pref, exp_t_inh) = expected_effective_landlord(&t_seat.id)?;
+                assert_eq!(ll_out.landlord.id, exp_t_id);
+                assert_eq!(ll_out.landlord.preferred_channel.target, exp_t_pref);
+                assert_eq!(ll_out.landlord.inherited, exp_t_inh);
+                assert_eq!(
+                    ll_out.landlord.source_seat,
+                    if !exp_t_inh {
+                        Some(t_seat.id.clone())
+                    } else {
+                        None
+                    }
+                );
+            }
 
             if !expected_obs || c == t {
                 assert_eq!(full_route.err(), Some(pulse_core::CoreError::AccessDenied));
@@ -921,13 +1552,37 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
                 assert_eq!(WireRouteMode::from(dec.mode), loc.mode);
                 if c_seat.class == SeatClass::Guest {
                     assert_eq!(loc.mode, WireRouteMode::GatewayOnly);
-                    let expected_gw = gateways
+                    assert!(loc.landlord.is_none());
+                    let expected_gw: Vec<ChannelEndpoint> = gateways
                         .iter()
                         .find(|gw| gw.guest == c_seat.id)
-                        .map(|gw| gw.channels.clone())
+                        .map(|gw| {
+                            gw.channels
+                                .iter()
+                                .map(|ep| ChannelEndpoint {
+                                    kind: ep.kind,
+                                    target: ep.target.clone(),
+                                    preferred: ep.preferred,
+                                })
+                                .collect()
+                        })
                         .ok_or("missing guest gateway binding")?;
                     assert_eq!(loc.channels, expected_gw);
                 } else {
+                    let (exp_t_id, exp_t_pref, exp_t_inh) =
+                        expected_effective_landlord(&t_seat.id)?;
+                    let route_lv = loc.landlord.as_ref().ok_or("route landlord")?;
+                    assert_eq!(route_lv.id, exp_t_id);
+                    assert_eq!(route_lv.preferred_channel.target, exp_t_pref);
+                    assert_eq!(route_lv.inherited, exp_t_inh);
+                    assert_eq!(
+                        route_lv.source_seat,
+                        if !exp_t_inh {
+                            Some(t_seat.id.clone())
+                        } else {
+                            None
+                        }
+                    );
                     assert_eq!(loc.channels, expected_seat_channels(&t_seat.id));
                 }
             }
@@ -935,17 +1590,40 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
     }
     assert_eq!(pairs_checked, 4_096);
 
-    // Unbound cooperative fallback withholding check: remove PrincipalBinding from seat-01
-    // (same contour as seat-00; grant to cross-contour isolated seat-25) -> restricted peer & channels withheld!
+    // Unbound cooperative fallback withholding + cooperative shared-card & transitive checks:
+    // Remove PrincipalBinding from seat-01 (now cooperative in contour-0; seat-01 has owner-lead-odd
+    // shared with restricted workers supervised by seat-01, while seat-00 has owner-alice shared with
+    // restricted isolated leads/gateways).
+    // 1. Without cooperative_shared = true on shared landlords -> MUST refuse PolicyInvalid!
     let mut coop_pol = policy.clone();
     coop_pol.principals.retain(|p| p.seat != "seat-01");
-    coop_pol.contours.entry("contour-0".to_string()).or_default().push("seat-01".to_string());
+    coop_pol
+        .contours
+        .entry("contour-0".to_string())
+        .or_default()
+        .push("seat-01".to_string());
     coop_pol.grants.push(GrantEntry {
         from: "seat-01".to_string(),
         to: "seat-25".to_string(),
         observe: true,
         message: true,
     });
+    assert_eq!(
+        build_compiled_policy(&topo, &coop_pol).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // 2. Setting cooperative_shared = true on shared cards allows compilation while withholding restricted seat-25!
+    coop_pol
+        .landlords
+        .get_mut("owner-alice")
+        .ok_or("owner-alice")?
+        .cooperative_shared = true;
+    coop_pol
+        .landlords
+        .get_mut("owner-lead-odd")
+        .ok_or("owner-lead-odd")?
+        .cooperative_shared = true;
     let coop_compiled = build_compiled_policy(&topo, &coop_pol)?;
     let s01_view = coop_compiled
         .seats
@@ -958,6 +1636,156 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
     assert_eq!(
         route_from_view(s01_view, "seat-25").err(),
         Some(AppError::AccessDenied)
+    );
+
+    // 3. Cooperative transitive inheritance refusal + free-text substring exclusion!
+    // `seat-op-peer` (Operator, non-cooperative, same contour-core, non-isolated) is visible
+    // to `seat-coop` (`SameUidLead`, contour-core) and supervised by restricted `seat-mid-iso`
+    // (`IsolatedWorker`, contour-restricted). Walking `seat-op-peer -> seat-mid-iso -> seat-root`
+    // traverses restricted `seat-mid-iso` -> MUST refuse `PolicyInvalid`!
+    let coop_chain_topo = TopologyExport {
+        schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
+        generation: 1,
+        seats: vec![
+            TopologySeat {
+                id: "seat-root".to_string(),
+                supervisor: None,
+                class: SeatClass::Operator,
+            },
+            TopologySeat {
+                id: "seat-mid-iso".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Lead,
+            },
+            TopologySeat {
+                id: "seat-coop".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Lead,
+            },
+            TopologySeat {
+                id: "seat-op-peer".to_string(),
+                supervisor: Some("seat-mid-iso".to_string()),
+                class: SeatClass::Operator,
+            },
+        ],
+    };
+    let mut cc_contours = BTreeMap::new();
+    cc_contours.insert(
+        "contour-core".to_string(),
+        vec![
+            "seat-root".to_string(),
+            "seat-coop".to_string(),
+            "seat-op-peer".to_string(),
+        ],
+    );
+    cc_contours.insert(
+        "contour-restricted".to_string(),
+        vec!["seat-mid-iso".to_string()],
+    );
+    let mut cc_landlords = default_internal_landlords(true);
+    cc_landlords.insert(
+        "owner-restricted".to_string(),
+        LandlordCardInput {
+            display_name: "Restricted Owner".to_string(),
+            role: Some("Security Lead".to_string()),
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Email,
+                target: "sec-restricted@example.invalid".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    let mut cc_seat_ll = BTreeMap::new();
+    cc_seat_ll.insert("seat-root".to_string(), "owner-alice".to_string());
+    // Transitive inheritance: seat-op-peer (visible to seat-coop) inherits through restricted seat-mid-iso -> MUST refuse PolicyInvalid!
+    let cc_transitive_pol = PulsePolicy {
+        schema: SCHEMA_PULSE_POLICY.to_string(),
+        policy_generation: 1,
+        revoked: vec![],
+        contours: cc_contours.clone(),
+        domains: BTreeMap::new(),
+        tools: BTreeMap::new(),
+        channels: BTreeMap::new(),
+        landlords: cc_landlords.clone(),
+        seat_landlords: cc_seat_ll.clone(),
+        grants: vec![
+            GrantEntry {
+                from: "seat-mid-iso".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-coop".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-coop".to_string(),
+                to: "seat-op-peer".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-op-peer".to_string(),
+                to: "seat-mid-iso".to_string(),
+                observe: true,
+                message: true,
+            },
+        ],
+        gateways: vec![],
+        principals: vec![
+            PrincipalBinding {
+                uid: 8001,
+                seat: "seat-root".to_string(),
+                execution_class: ExecutionClass::Owner,
+            },
+            PrincipalBinding {
+                uid: 8002,
+                seat: "seat-mid-iso".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+            PrincipalBinding {
+                uid: 8003,
+                seat: "seat-coop".to_string(),
+                execution_class: ExecutionClass::SameUidLead,
+            },
+        ],
+        reinstatements: vec![],
+    };
+    assert_eq!(
+        build_compiled_policy(&coop_chain_topo, &cc_transitive_pol).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // Free-text substring exclusion: even when seat-op-peer has direct landlord & seat-mid-iso
+    // has distinct `owner-restricted`, leaking `sec-restricted@example.invalid` in `owner-alice`'s
+    // note field MUST refuse PolicyInvalid!
+    let mut cc_freetext_pol = cc_transitive_pol;
+    cc_freetext_pol
+        .seat_landlords
+        .insert("seat-mid-iso".to_string(), "owner-restricted".to_string());
+    cc_freetext_pol
+        .seat_landlords
+        .insert("seat-op-peer".to_string(), "owner-alice".to_string());
+    // Without leak, it succeeds cleanly:
+    assert!(build_compiled_policy(&coop_chain_topo, &cc_freetext_pol).is_ok());
+    // With free-text leak of restricted landlord's email inside owner-alice's note, it refuses PolicyInvalid:
+    cc_freetext_pol
+        .landlords
+        .get_mut("owner-alice")
+        .ok_or("owner-alice")?
+        .channels
+        .push(LandlordChannelInput {
+            kind: LandlordChannelKind::Note,
+            target: "Backup is sec-restricted@example.invalid".to_string(),
+            preferred: false,
+        });
+    assert_eq!(
+        build_compiled_policy(&coop_chain_topo, &cc_freetext_pol).err(),
+        Some(AppError::PolicyInvalid)
     );
     // Exhaustive 64-target differential check for unbound cooperative fallback seat-01
     let s01_idx = *coop_compiled.seat_index.get("seat-01").ok_or("seat-01 idx")?;
@@ -1027,6 +1855,152 @@ fn cp_pol_003_complete_64x64_matrix_and_default_deny() -> Result<(), Box<dyn std
         Some(AppError::SupervisorNotAuthorized)
     );
 
+    // Max-density 64-seat compact v3 publish / readback / reconcile / emergency-revoke under 262144 B:
+    // 64B seat IDs, 8 domains, 8 tools, 4 seat channels, max-width landlord card (64B ID/name/role + 4 contacts)
+    let scratch_dense = ScratchDir::new("pol003-maxdense")?;
+    let max_id = |i: usize| format!("s{i:02}-{}", "a".repeat(60));
+    let d_root = max_id(0);
+    let d_lead = max_id(1);
+    let mut d_seats = Vec::with_capacity(64);
+    let mut d_grants = Vec::new();
+    let mut d_domains = BTreeMap::new();
+    let mut d_tools = BTreeMap::new();
+    let mut d_channels = BTreeMap::new();
+    let dom8: Vec<String> = (0..8).map(|k| format!("dom-{k:02}-{}", "d".repeat(57))).collect();
+    let tool8: Vec<String> = (0..8).map(|k| format!("tol-{k:02}-{}", "t".repeat(57))).collect();
+    for i in 0..64usize {
+        let id = max_id(i);
+        d_domains.insert(id.clone(), dom8.clone());
+        d_tools.insert(id.clone(), tool8.clone());
+        d_channels.insert(
+            id.clone(),
+            vec![
+                ChannelEndpointInput {
+                    kind: ChannelKind::CuratorHost,
+                    target: id.clone(),
+                    preferred: true,
+                },
+                ChannelEndpointInput {
+                    kind: ChannelKind::Matrix,
+                    target: format!("@s{i:02}-{}:fleet.example", "m".repeat(50)),
+                    preferred: false,
+                },
+                ChannelEndpointInput {
+                    kind: ChannelKind::Matrix,
+                    target: format!("!r{i:02}-{}:fleet.example", "r".repeat(50)),
+                    preferred: false,
+                },
+                ChannelEndpointInput {
+                    kind: ChannelKind::Matrix,
+                    target: format!("!b{i:02}-{}:fleet.example:8448", "b".repeat(45)),
+                    preferred: false,
+                },
+            ],
+        );
+        d_seats.push(TopologySeat {
+            id: id.clone(),
+            supervisor: if i == 0 { None } else { Some(d_root.clone()) },
+            class: if i == 0 {
+                SeatClass::Operator
+            } else if i == 1 {
+                SeatClass::Lead
+            } else {
+                SeatClass::Worker
+            },
+        });
+        if i >= 1 {
+            d_grants.push(GrantEntry {
+                from: id.clone(),
+                to: d_root.clone(),
+                observe: true,
+                message: true,
+            });
+        }
+        if i >= 2 {
+            d_grants.push(GrantEntry {
+                from: d_lead.clone(),
+                to: id,
+                observe: true,
+                message: true,
+            });
+        }
+    }
+    let d_ll_id = format!("owner-{}", "z".repeat(58));
+    let mut d_landlords = BTreeMap::new();
+    d_landlords.insert(
+        d_ll_id.clone(),
+        LandlordCardInput {
+            display_name: format!("Alice Operator {}", "x".repeat(49)),
+            role: Some(format!("Fleet Accountability Lead {}", "r".repeat(38))),
+            cooperative_shared: false,
+            channels: vec![
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Matrix,
+                    target: format!("@alice-{}:{}.example", "h".repeat(56), "d".repeat(56)),
+                    preferred: true,
+                },
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Email,
+                    target: format!("alice-{}@{}.example", "e".repeat(40), "m".repeat(50)),
+                    preferred: false,
+                },
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Phone,
+                    target: "+15550100100".to_string(),
+                    preferred: false,
+                },
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Note,
+                    target: format!("On-call {}", "n".repeat(120)),
+                    preferred: false,
+                },
+            ],
+        },
+    );
+    let mut d_seat_ll = BTreeMap::new();
+    d_seat_ll.insert(d_root, d_ll_id);
+    let d_topo = TopologyExport {
+        schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
+        generation: 1,
+        seats: d_seats,
+    };
+    let d_pol = PulsePolicy {
+        schema: SCHEMA_PULSE_POLICY.to_string(),
+        policy_generation: 1,
+        revoked: vec![],
+        contours: BTreeMap::new(),
+        domains: d_domains,
+        tools: d_tools,
+        channels: d_channels,
+        landlords: d_landlords,
+        seat_landlords: d_seat_ll,
+        grants: d_grants,
+        gateways: vec![],
+        principals: vec![],
+        reinstatements: vec![],
+    };
+    let d_topo_path = scratch_dense.path().join("topo-max.json");
+    let d_pol_path = scratch_dense.path().join("pol-max.toml");
+    let d_store_path = scratch_dense.path().join("store-max");
+    write_mode(&d_topo_path, &serde_json::to_vec(&d_topo)?, 0o600)?;
+    write_mode(&d_pol_path, toml::to_string(&d_pol)?.as_bytes(), 0o600)?;
+    compile_store(&d_topo_path, &d_pol_path, &d_store_path)?;
+    let lead_view_path = d_store_path.join(format!("principals/{d_lead}/view.json"));
+    let lead_bytes = fs::read(&lead_view_path)?;
+    assert!(
+        lead_bytes.len() <= MAX_POLICY_FILE_BYTES,
+        "max-density 64-seat compact v3 view exceeded 256 KiB: {} bytes",
+        lead_bytes.len()
+    );
+    assert!(!lead_bytes.contains(&b'\n'));
+    let lead_readback = load_and_verify_view(&lead_view_path)?;
+    assert_eq!(lead_readback.visible_peer_count, 62);
+    assert_eq!(lead_readback.guide_block.len(), 798);
+    reconcile_store(&d_store_path)?;
+    revoke_seat(&d_store_path, &max_id(63))?;
+    let lead_after_rev = load_and_verify_view(&lead_view_path)?;
+    assert_eq!(lead_after_rev.visible_peer_count, 61);
+
     Ok(())
 }
 
@@ -1039,7 +2013,8 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
     let pol1_path = scratch.path().join("pol1.toml");
 
     // Generation 1: opposite-side gateway naming (`seat-a-gw < seat-guest < seat-z-gw`),
-    // plus an observe-only peer `seat-obs` for `seat-alpha`.
+    // observe-only peer `seat-obs` for `seat-alpha`, AND a 4-hop chain `seat-c -> seat-s -> seat-h -> seat-root`
+    // verifying 1-hop provenance noninterference when hidden intermediate `seat-h` toggles direct landlord!
     let topo1 = TopologyExport {
         schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
         generation: 1,
@@ -1058,6 +2033,21 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
                 id: "seat-alpha".to_string(),
                 supervisor: Some("seat-root".to_string()),
                 class: SeatClass::Lead,
+            },
+            TopologySeat {
+                id: "seat-h".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Lead,
+            },
+            TopologySeat {
+                id: "seat-s".to_string(),
+                supervisor: Some("seat-h".to_string()),
+                class: SeatClass::Lead,
+            },
+            TopologySeat {
+                id: "seat-c".to_string(),
+                supervisor: Some("seat-s".to_string()),
+                class: SeatClass::Worker,
             },
             TopologySeat {
                 id: "seat-guest".to_string(),
@@ -1084,6 +2074,9 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
             "seat-root".to_string(),
             "seat-a-gw".to_string(),
             "seat-alpha".to_string(),
+            "seat-h".to_string(),
+            "seat-s".to_string(),
+            "seat-c".to_string(),
             "seat-obs".to_string(),
             "seat-rev".to_string(),
         ],
@@ -1093,40 +2086,71 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
     channels1.insert(
         "seat-root".to_string(),
         vec![
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::CuratorHost,
                 target: "seat-root".to_string(),
+                preferred: true,
             },
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: "@root-ops:fleet.example".to_string(),
+                preferred: false,
             },
         ],
     );
     channels1.insert(
         "seat-a-gw".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
             target: "@gw-internal-a:private.example".to_string(),
+            preferred: true,
         }],
     );
     channels1.insert(
         "seat-obs".to_string(),
-        vec![ChannelEndpoint {
-            kind: ChannelKind::Matrix,
-            target: "@obs-v1:private.example".to_string(),
-        }],
+        vec![
+            ChannelEndpointInput {
+                kind: ChannelKind::Matrix,
+                target: "@obs-v1:private.example".to_string(),
+                preferred: true,
+            },
+            ChannelEndpointInput {
+                kind: ChannelKind::CuratorHost,
+                target: "seat-obs".to_string(),
+                preferred: false,
+            },
+        ],
     );
     channels1.insert(
         "seat-rev".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
             target: "@rev-v1:private.example".to_string(),
+            preferred: true,
         }],
     );
-    let public_gw_channels = vec![ChannelEndpoint {
+    let mut landlords1 = default_landlords_with_guest(false);
+    landlords1.insert(
+        "gw-owner-a".to_string(),
+        LandlordCardInput {
+            display_name: "Gateway Owner A".to_string(),
+            role: None,
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Email,
+                target: "gw-owner-a@example.invalid".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    let mut seat_landlords1 = BTreeMap::new();
+    seat_landlords1.insert("seat-root".to_string(), "owner-alice".to_string());
+    seat_landlords1.insert("seat-a-gw".to_string(), "gw-owner-a".to_string());
+    seat_landlords1.insert("seat-guest".to_string(), "client-bob".to_string());
+    let public_gw_channels = vec![ChannelEndpointInput {
         kind: ChannelKind::Matrix,
         target: "!public-lobby:gateway.example".to_string(),
+        preferred: true,
     }];
     let pol1 = PulsePolicy {
         schema: SCHEMA_PULSE_POLICY.to_string(),
@@ -1136,6 +2160,8 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
         channels: channels1,
+        landlords: landlords1,
+        seat_landlords: seat_landlords1,
         grants: vec![
             GrantEntry {
                 from: "seat-a-gw".to_string(),
@@ -1154,6 +2180,24 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
                 to: "seat-obs".to_string(),
                 observe: true,
                 message: false,
+            },
+            GrantEntry {
+                from: "seat-h".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-s".to_string(),
+                to: "seat-h".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-c".to_string(),
+                to: "seat-s".to_string(),
+                observe: true,
+                message: true,
             },
             GrantEntry {
                 from: "seat-obs".to_string(),
@@ -1200,6 +2244,21 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
                 seat: "seat-obs".to_string(),
                 execution_class: ExecutionClass::IsolatedWorker,
             },
+            PrincipalBinding {
+                uid: 506,
+                seat: "seat-h".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+            PrincipalBinding {
+                uid: 507,
+                seat: "seat-s".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+            PrincipalBinding {
+                uid: 508,
+                seat: "seat-c".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
         ],
         reinstatements: vec![],
     };
@@ -1211,14 +2270,26 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
 
     let alpha_gen1 = fs::read(store_path.join("generations/gen-00000001/seats/seat-alpha.json"))?;
     let alpha_prin1 = fs::read(store_path.join("principals/seat-alpha/view.json"))?;
+    let c_gen1 = fs::read(store_path.join("generations/gen-00000001/seats/seat-c.json"))?;
+    let c_prin1 = fs::read(store_path.join("principals/seat-c/view.json"))?;
     let guest_gen1 = fs::read(store_path.join("generations/gen-00000001/seats/seat-guest.json"))?;
     let guest_prin1 = fs::read(store_path.join("principals/seat-guest/view.json"))?;
+    let c_view1 = load_and_verify_view(&store_path.join("principals/seat-c/view.json"))?;
+    assert!(c_view1.landlord.as_ref().is_some_and(|l| l.inherited && l.source_seat.is_none()));
+    assert!(
+        c_view1
+            .supervisor_landlord
+            .as_ref()
+            .is_some_and(|l| l.inherited && l.source_seat.is_none())
+    );
 
     // Generation 2: insert hidden seats BEFORE and AFTER seat-alpha (shifting indices!),
-    // mutate hidden seat channels AND observe-only peer `seat-obs` channels, bump
-    // `policy_generation` to 2, and rebind `seat-guest` from `seat-a-gw` (< seat-guest) to
-    // opposite-side `seat-z-gw` (> seat-guest) with different internal channels under the
-    // IDENTICAL public alias `"gw-public"` and public Matrix channel!
+    // toggle hidden intermediate `seat-h` direct assignment to `owner-alice` (preserving effective
+    // landlord on `seat-s` and `seat-c` — 1-hop `source_seat` MUST stay `None`!), add an unused
+    // landlord card `[landlords.unused-zed]`, mutate hidden seat channels AND observe-only peer
+    // `seat-obs` channels + preferred index, bump `policy_generation` to 2, and rebind `seat-guest`
+    // from `seat-a-gw` (< seat-guest, `gw-owner-a`) to opposite-side `seat-z-gw` (> seat-guest,
+    // `gw-owner-z`) under the IDENTICAL public alias `"gw-public"` and public Matrix channel!
     let mut topo2 = topo1.clone();
     topo2.generation = 2;
     topo2.seats.push(TopologySeat {
@@ -1247,41 +2318,84 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
             "seat-z-gw".to_string(),
             "seat-zz-hidden".to_string(),
         ]);
+    // Hidden intermediate `seat-h` toggled to direct `owner-alice`!
+    pol2.seat_landlords
+        .insert("seat-h".to_string(), "owner-alice".to_string());
+    // Distinct internal gateway landlord on opposite-side `seat-z-gw` + unused landlord card!
+    pol2.landlords.insert(
+        "gw-owner-z".to_string(),
+        LandlordCardInput {
+            display_name: "Gateway Owner Z".to_string(),
+            role: None,
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Email,
+                target: "gw-owner-z@example.invalid".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    pol2.landlords.insert(
+        "unused-zed".to_string(),
+        LandlordCardInput {
+            display_name: "Unused Landlord".to_string(),
+            role: Some("Standby".to_string()),
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Phone,
+                target: "+15550100999".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    pol2.seat_landlords
+        .insert("seat-z-gw".to_string(), "gw-owner-z".to_string());
     pol2.channels.insert(
         "seat-00-hidden".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
             target: "@hidden-before:private.example".to_string(),
+            preferred: true,
         }],
     );
     pol2.channels.insert(
         "seat-z-gw".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
             target: "@gw-internal-z:private.example".to_string(),
+            preferred: true,
         }],
     );
     pol2.channels.insert(
         "seat-zz-hidden".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
             target: "@hidden-after:private.example".to_string(),
+            preferred: true,
         }],
     );
-    // Mutate observe-only peer `seat-obs` AND revoked seat `seat-rev` channels —
-    // MUST NOT alter `seat-alpha` or `seat-guest` view bytes!
+    // Mutate observe-only peer `seat-obs` channels AND preferred index, plus revoked `seat-rev`!
     pol2.channels.insert(
         "seat-obs".to_string(),
-        vec![ChannelEndpoint {
-            kind: ChannelKind::Matrix,
-            target: "@obs-v2-mutated:private.example".to_string(),
-        }],
+        vec![
+            ChannelEndpointInput {
+                kind: ChannelKind::Matrix,
+                target: "@obs-v2-mutated:private.example".to_string(),
+                preferred: false,
+            },
+            ChannelEndpointInput {
+                kind: ChannelKind::CuratorHost,
+                target: "seat-obs".to_string(),
+                preferred: true,
+            },
+        ],
     );
     pol2.channels.insert(
         "seat-rev".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
             target: "@rev-v2-mutated:private.example".to_string(),
+            preferred: true,
         }],
     );
     pol2.grants
@@ -1316,6 +2430,21 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
         alias: "gw-public".to_string(),
         channels: public_gw_channels,
     }];
+    pol2.principals.push(PrincipalBinding {
+        uid: 509,
+        seat: "seat-z-gw".to_string(),
+        execution_class: ExecutionClass::IsolatedWorker,
+    });
+    pol2.principals.push(PrincipalBinding {
+        uid: 510,
+        seat: "seat-00-hidden".to_string(),
+        execution_class: ExecutionClass::IsolatedWorker,
+    });
+    pol2.principals.push(PrincipalBinding {
+        uid: 511,
+        seat: "seat-zz-hidden".to_string(),
+        execution_class: ExecutionClass::IsolatedWorker,
+    });
 
     let topo2_path = scratch.path().join("topo2.json");
     let pol2_path = scratch.path().join("pol2.toml");
@@ -1331,13 +2460,18 @@ fn cp_pol_004_atomic_generation_publish_and_reindexed_noninterference()
 
     let alpha_gen2 = fs::read(store_path.join("generations/gen-00000002/seats/seat-alpha.json"))?;
     let alpha_prin2 = fs::read(store_path.join("principals/seat-alpha/view.json"))?;
+    let c_gen2 = fs::read(store_path.join("generations/gen-00000002/seats/seat-c.json"))?;
+    let c_prin2 = fs::read(store_path.join("principals/seat-c/view.json"))?;
     let guest_gen2 = fs::read(store_path.join("generations/gen-00000002/seats/seat-guest.json"))?;
     let guest_prin2 = fs::read(store_path.join("principals/seat-guest/view.json"))?;
 
     // Strong end-to-end byte-for-byte noninterference across re-indexing, gen bump,
-    // hidden & observe-only channel mutations, and opposite-side gateway rebinding!
+    // hidden intermediate landlord toggle, unused landlord edit, observe-only channel/preferred
+    // mutation, and opposite-side gateway rebinding!
     assert_eq!(alpha_gen1, alpha_gen2);
     assert_eq!(alpha_prin1, alpha_prin2);
+    assert_eq!(c_gen1, c_gen2);
+    assert_eq!(c_prin1, c_prin2);
     assert_eq!(guest_gen1, guest_gen2);
     assert_eq!(guest_prin1, guest_prin2);
 
@@ -1427,23 +2561,44 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
     channels1.insert(
         "seat-alpha".to_string(),
         vec![
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::CuratorHost,
                 target: "seat-alpha".to_string(),
+                preferred: true,
             },
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: "@alpha-ops:fleet.example".to_string(),
+                preferred: false,
             },
         ],
     );
     channels1.insert(
         "seat-peer".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
             target: "!peer-room:fleet.example".to_string(),
+            preferred: true,
         }],
     );
+    let mut landlords1 = default_landlords_with_guest(false);
+    landlords1.insert(
+        "owner-lead".to_string(),
+        LandlordCardInput {
+            display_name: "Lead Owner".to_string(),
+            role: Some("Team Lead".to_string()),
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Email,
+                target: "lead-owner@example.invalid".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    let mut seat_landlords1 = BTreeMap::new();
+    seat_landlords1.insert("seat-root".to_string(), "owner-alice".to_string());
+    seat_landlords1.insert("seat-alpha".to_string(), "owner-lead".to_string());
+    seat_landlords1.insert("seat-guest".to_string(), "client-bob".to_string());
     let pol1 = PulsePolicy {
         schema: SCHEMA_PULSE_POLICY.to_string(),
         policy_generation: 1,
@@ -1452,6 +2607,8 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
         channels: channels1,
+        landlords: landlords1,
+        seat_landlords: seat_landlords1,
         grants: vec![
             GrantEntry {
                 from: "seat-alpha".to_string(),
@@ -1494,12 +2651,44 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
             guest: "seat-guest".to_string(),
             gateway: "seat-gw".to_string(),
             alias: "gw-public".to_string(),
-            channels: vec![ChannelEndpoint {
+            channels: vec![ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: "!public-lobby:gateway.example".to_string(),
+                preferred: true,
             }],
         }],
-        principals: vec![],
+        principals: vec![
+            PrincipalBinding {
+                uid: 6101,
+                seat: "seat-root".to_string(),
+                execution_class: ExecutionClass::Owner,
+            },
+            PrincipalBinding {
+                uid: 6102,
+                seat: "seat-alpha".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+            PrincipalBinding {
+                uid: 6103,
+                seat: "seat-beta".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+            PrincipalBinding {
+                uid: 6104,
+                seat: "seat-peer".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+            PrincipalBinding {
+                uid: 6105,
+                seat: "seat-gw".to_string(),
+                execution_class: ExecutionClass::IsolatedWorker,
+            },
+            PrincipalBinding {
+                uid: 6106,
+                seat: "seat-guest".to_string(),
+                execution_class: ExecutionClass::Guest,
+            },
+        ],
         reinstatements: vec![],
     };
 
@@ -1509,7 +2698,22 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
     write_mode(&pol1_path, toml::to_string(&pol1)?.as_bytes(), 0o600)?;
     compile_store(&topo1_path, &pol1_path, &store_path)?;
 
-    // 1. Revoke supervisor seat-alpha -> clears BOTH supervisor AND supervisor_channels on seat-beta!
+    // Before revocation: seat-beta has supervisor seat-alpha, supervisor_landlord = owner-lead,
+    // and caller.landlord inherited from seat-alpha with source_seat == Some("seat-alpha").
+    let beta_before = load_and_verify_view(&store_path.join("principals/seat-beta/view.json"))?;
+    assert_eq!(
+        beta_before
+            .landlord
+            .as_ref()
+            .and_then(|l| l.source_seat.as_deref()),
+        Some("seat-alpha")
+    );
+    assert!(beta_before.supervisor_landlord.is_some());
+    assert!(beta_before.supervisor_preferred_channel.is_some());
+
+    // 1. Revoke supervisor seat-alpha -> clears ALL FOUR supervisor fields (supervisor,
+    //    supervisor_preferred_channel, supervisor_channels, supervisor_landlord), scrubs
+    //    source_seat to None, AND retains seat-beta's surviving accountable landlord!
     let ledger = revoke_seat(&store_path, "seat-alpha")?;
     assert_eq!(ledger.revocation_epoch, 1);
     assert_eq!(ledger.revoked_seats, vec!["seat-alpha"]);
@@ -1520,7 +2724,24 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
     let beta_after_sup_rev =
         load_and_verify_view(&store_path.join("principals/seat-beta/view.json"))?;
     assert!(beta_after_sup_rev.supervisor.is_none());
+    assert!(beta_after_sup_rev.supervisor_preferred_channel.is_none());
     assert!(beta_after_sup_rev.supervisor_channels.is_empty());
+    assert!(beta_after_sup_rev.supervisor_landlord.is_none());
+    let beta_surviving_ll = beta_after_sup_rev
+        .landlord
+        .as_ref()
+        .ok_or("missing surviving landlord")?;
+    assert_eq!(beta_surviving_ll.id, "owner-lead");
+    assert!(beta_surviving_ll.inherited);
+    assert!(beta_surviving_ll.source_seat.is_none());
+    assert!(
+        beta_after_sup_rev
+            .guide_block
+            .contains("Landlord    owner-lead (lead-owner@example.invalid)\n")
+    );
+    let beta_raw_after_sup =
+        fs::read_to_string(store_path.join("principals/seat-beta/view.json"))?;
+    assert!(!beta_raw_after_sup.contains("seat-alpha"));
 
     // 2. Independently revoke peer seat-peer -> removes seat-peer and its channels from seat-beta!
     let ledger2 = revoke_seat(&store_path, "seat-peer")?;
@@ -1597,6 +2818,8 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
             },
         ],
     };
+    let mut pol2_seat_ll = BTreeMap::new();
+    pol2_seat_ll.insert("seat-root".to_string(), "owner-alice".to_string());
     let pol2_omit = PulsePolicy {
         schema: SCHEMA_PULSE_POLICY.to_string(),
         policy_generation: 2,
@@ -1605,6 +2828,8 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
         channels: BTreeMap::new(),
+        landlords: default_internal_landlords(false),
+        seat_landlords: pol2_seat_ll,
         grants: vec![
             GrantEntry {
                 from: "seat-beta".to_string(),
@@ -2043,7 +3268,8 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
     assert_eq!(v1_lead_loaded2.schema, SCHEMA_DIRECTORY_VIEW_V1);
     assert!(v1_lead_loaded2.peers.is_empty());
 
-    // 5b. End-to-end v1 -> v2 store upgrade preserving live revocation ledger continuity:
+    // 5b. End-to-end v1 -> v3 store upgrade preserving live revocation ledger continuity,
+    // plus legacy v2 store reconcile/revoke preserving exact v2 format (zero preferred/landlord)!
     let v2_upgrade_topo = TopologyExport {
         schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
         generation: 2,
@@ -2068,11 +3294,14 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
     let mut v2_upgrade_channels = BTreeMap::new();
     v2_upgrade_channels.insert(
         "seat-peer".to_string(),
-        vec![ChannelEndpoint {
+        vec![ChannelEndpointInput {
             kind: ChannelKind::Matrix,
-            target: "@peer-v2:fleet.example".to_string(),
+            target: "@peer-v3:fleet.example".to_string(),
+            preferred: true,
         }],
     );
+    let mut v3_upg_seat_ll = BTreeMap::new();
+    v3_upg_seat_ll.insert("seat-root".to_string(), "owner-alice".to_string());
     let v2_upgrade_pol_omit = PulsePolicy {
         schema: SCHEMA_PULSE_POLICY.to_string(),
         policy_generation: 2,
@@ -2081,6 +3310,8 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
         channels: v2_upgrade_channels,
+        landlords: default_internal_landlords(false),
+        seat_landlords: v3_upg_seat_ll,
         grants: vec![
             GrantEntry {
                 from: "seat-lead".to_string(),
@@ -2118,7 +3349,7 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
         compile_store(&v2_upg_topo_path, &v2_upg_omit_path, &v1_store).err(),
         Some(AppError::PolicyInvalid)
     );
-    // Explicit live-epoch (1) reinstatement upgrades v1_store -> directory-view/v2 cleanly!
+    // Explicit live-epoch (1) reinstatement upgrades v1_store -> directory-view/v3 cleanly!
     let mut v2_upgrade_pol_ok = v2_upgrade_pol_omit;
     v2_upgrade_pol_ok.reinstatements = vec![ReinstatementEntry {
         seat: "seat-peer".to_string(),
@@ -2133,16 +3364,296 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
     let upg_summary = compile_store(&v2_upg_topo_path, &v2_upg_ok_path, &v1_store)?;
     assert_eq!(upg_summary.active_generation, 2);
     let upgraded_lead = load_and_verify_view(&v1_store.join("principals/seat-lead/view.json"))?;
-    assert_eq!(upgraded_lead.schema, SCHEMA_DIRECTORY_VIEW_V2);
+    assert_eq!(upgraded_lead.schema, SCHEMA_DIRECTORY_VIEW_V3);
+    assert_eq!(
+        upgraded_lead.landlord.as_ref().map(|l| l.id.as_str()),
+        Some("owner-alice")
+    );
     assert_eq!(upgraded_lead.peers.len(), 1);
     assert_eq!(upgraded_lead.peers[0].seat, "seat-peer");
     assert_eq!(
         upgraded_lead.peers[0].channels,
         vec![ChannelEndpoint {
             kind: ChannelKind::Matrix,
-            target: "@peer-v2:fleet.example".to_string(),
+            target: "@peer-v3:fleet.example".to_string(),
+            preferred: true,
         }]
     );
+
+    // 5c. Legacy `directory-view/v2` store reconciliation & emergency revocation preserves exact v2 wire format
+    let v2_store = scratch.path().join("legacy-v2-store");
+    let v2_gen_seats = v2_store.join("generations/gen-00000001/seats");
+    fs::create_dir_all(&v2_gen_seats)?;
+    fs::set_permissions(&v2_store, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(v2_store.join("generations"), fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(
+        v2_store.join("generations/gen-00000001"),
+        fs::Permissions::from_mode(0o700),
+    )?;
+    fs::set_permissions(&v2_gen_seats, fs::Permissions::from_mode(0o700))?;
+    let v2_meta = GenerationMeta {
+        schema: SCHEMA_GENERATION_META.to_string(),
+        policy_generation: 1,
+        topology_generation: 1,
+        seats: vec![
+            MetaSeatRecord {
+                id: "seat-lead".to_string(),
+                index: 0,
+                class: SeatClass::Lead,
+                supervisor: Some("seat-root".to_string()),
+                revoked: false,
+                gateway_alias: None,
+                gateway_target: None,
+                contours: vec![],
+            },
+            MetaSeatRecord {
+                id: "seat-peer".to_string(),
+                index: 1,
+                class: SeatClass::Worker,
+                supervisor: Some("seat-root".to_string()),
+                revoked: false,
+                gateway_alias: None,
+                gateway_target: None,
+                contours: vec![],
+            },
+            MetaSeatRecord {
+                id: "seat-root".to_string(),
+                index: 2,
+                class: SeatClass::Operator,
+                supervisor: None,
+                revoked: false,
+                gateway_alias: None,
+                gateway_target: None,
+                contours: vec![],
+            },
+        ],
+        raw_observe_masks: vec![0b110, 0b100, 0],
+        raw_message_masks: vec![0b110, 0b100, 0],
+        principals: vec![],
+    };
+    let v2_lead_view = DirectoryViewV2 {
+        schema: SCHEMA_DIRECTORY_VIEW_V2.to_string(),
+        caller: CallerSummary {
+            seat: "seat-lead".to_string(),
+            class: SeatClass::Lead,
+            trust_boundary: "same_uid_cooperative".to_string(),
+            adversarial_isolation: false,
+        },
+        supervisor: Some("seat-root".to_string()),
+        supervisor_channels: vec![ChannelEndpointV2 {
+            kind: ChannelKind::CuratorHost,
+            target: "seat-root".to_string(),
+        }],
+        gateway: None,
+        peers: vec![PeerEntryV2 {
+            seat: "seat-peer".to_string(),
+            domains: vec![],
+            tools: vec![],
+            can_message: true,
+            readiness: Readiness::Unknown,
+            channels: vec![ChannelEndpointV2 {
+                kind: ChannelKind::Matrix,
+                target: "@peer-v2:fleet.example".to_string(),
+            }],
+        }],
+        visible_peer_count: 1,
+        guide_peers_truncated: false,
+        guide_block: "## Fleet Surroundings\nMe          seat-lead\nSupervisor  seat-root\nPeers       seat-peer\n".to_string(),
+    };
+    let v2_peer_view = DirectoryViewV2 {
+        schema: SCHEMA_DIRECTORY_VIEW_V2.to_string(),
+        caller: CallerSummary {
+            seat: "seat-peer".to_string(),
+            class: SeatClass::Worker,
+            trust_boundary: "same_uid_cooperative".to_string(),
+            adversarial_isolation: false,
+        },
+        supervisor: Some("seat-root".to_string()),
+        supervisor_channels: vec![ChannelEndpointV2 {
+            kind: ChannelKind::CuratorHost,
+            target: "seat-root".to_string(),
+        }],
+        gateway: None,
+        peers: vec![],
+        visible_peer_count: 0,
+        guide_peers_truncated: false,
+        guide_block: "## Fleet Surroundings\nMe          seat-peer\nSupervisor  seat-root\n".to_string(),
+    };
+    let v2_root_view = DirectoryViewV2 {
+        schema: SCHEMA_DIRECTORY_VIEW_V2.to_string(),
+        caller: CallerSummary {
+            seat: "seat-root".to_string(),
+            class: SeatClass::Operator,
+            trust_boundary: "owner_admin".to_string(),
+            adversarial_isolation: false,
+        },
+        supervisor: None,
+        supervisor_channels: vec![],
+        gateway: None,
+        peers: vec![],
+        visible_peer_count: 0,
+        guide_peers_truncated: false,
+        guide_block: "## Fleet Surroundings\nMe          seat-root\n".to_string(),
+    };
+    write_mode(&v2_gen_seats.join("seat-lead.json"), &serde_json::to_vec_pretty(&v2_lead_view)?, 0o600)?;
+    write_mode(&v2_gen_seats.join("seat-peer.json"), &serde_json::to_vec_pretty(&v2_peer_view)?, 0o600)?;
+    write_mode(&v2_gen_seats.join("seat-root.json"), &serde_json::to_vec_pretty(&v2_root_view)?, 0o600)?;
+    write_mode(&v2_store.join("generations/gen-00000001/meta.json"), &serde_json::to_vec(&v2_meta)?, 0o600)?;
+    write_mode(&v2_store.join("generations/gen-00000001/revocations.json"), &serde_json::to_vec_pretty(&v1_rev)?, 0o600)?;
+    write_mode(&v2_store.join("revocations.json"), &serde_json::to_vec_pretty(&v1_rev)?, 0o600)?;
+    write_mode(&v2_store.join("current.json"), &serde_json::to_vec_pretty(&v1_cur)?, 0o600)?;
+
+    reconcile_store(&v2_store)?;
+    revoke_seat(&v2_store, "seat-peer")?;
+    let v2_lead_raw = fs::read_to_string(v2_store.join("principals/seat-lead/view.json"))?;
+    assert!(v2_lead_raw.contains("\"directory-view/v2\""));
+    assert!(!v2_lead_raw.contains("preferred"));
+    assert!(!v2_lead_raw.contains("landlord"));
+    assert!(!v2_lead_raw.contains("seat-peer"));
+    let v2_lead_loaded = load_and_verify_view(&v2_store.join("principals/seat-lead/view.json"))?;
+    assert_eq!(v2_lead_loaded.schema, SCHEMA_DIRECTORY_VIEW_V2);
+    assert!(v2_lead_loaded.peers.is_empty());
+
+    // 5b. Live v2 -> v3 upgrade via compile_store preserves revocation-epoch continuity:
+    // silently omitting revoked `seat-peer` or supplying stale epoch MUST fail PolicyInvalid,
+    // carrying forward `revoked = ["seat-peer"]` upgrades cleanly to directory-view/v3,
+    // and explicit epoch-bound reinstatement succeeds on the next generation.
+    let v2_up_topo = TopologyExport {
+        schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
+        generation: 2,
+        seats: vec![
+            TopologySeat {
+                id: "seat-root".to_string(),
+                supervisor: None,
+                class: SeatClass::Operator,
+            },
+            TopologySeat {
+                id: "seat-lead".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Lead,
+            },
+            TopologySeat {
+                id: "seat-peer".to_string(),
+                supervisor: Some("seat-root".to_string()),
+                class: SeatClass::Worker,
+            },
+        ],
+    };
+    let mut v2_up_seat_ll = BTreeMap::new();
+    v2_up_seat_ll.insert("seat-root".to_string(), "owner-alice".to_string());
+    let v2_up_base_pol = PulsePolicy {
+        schema: SCHEMA_PULSE_POLICY.to_string(),
+        policy_generation: 2,
+        revoked: vec![],
+        contours: BTreeMap::new(),
+        domains: BTreeMap::new(),
+        tools: BTreeMap::new(),
+        channels: BTreeMap::new(),
+        landlords: default_internal_landlords(false),
+        seat_landlords: v2_up_seat_ll,
+        grants: vec![
+            GrantEntry {
+                from: "seat-lead".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-peer".to_string(),
+                to: "seat-root".to_string(),
+                observe: true,
+                message: true,
+            },
+            GrantEntry {
+                from: "seat-lead".to_string(),
+                to: "seat-peer".to_string(),
+                observe: true,
+                message: true,
+            },
+        ],
+        gateways: vec![],
+        principals: vec![],
+        reinstatements: vec![],
+    };
+    let v2_up_topo_path = scratch.path().join("v2-up-topo.json");
+    write_mode(&v2_up_topo_path, &serde_json::to_vec(&v2_up_topo)?, 0o600)?;
+
+    // Silent un-revocation MUST fail PolicyInvalid
+    let v2_up_omit_path = scratch.path().join("v2-up-omit.toml");
+    write_mode(
+        &v2_up_omit_path,
+        toml::to_string(&v2_up_base_pol)?.as_bytes(),
+        0o600,
+    )?;
+    assert_eq!(
+        compile_store(&v2_up_topo_path, &v2_up_omit_path, &v2_store).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // Stale reinstatement epoch (0 instead of live epoch 1) MUST fail PolicyInvalid
+    let mut v2_up_stale_pol = v2_up_base_pol.clone();
+    v2_up_stale_pol.reinstatements = vec![ReinstatementEntry {
+        seat: "seat-peer".to_string(),
+        expected_revocation_epoch: 0,
+    }];
+    let v2_up_stale_path = scratch.path().join("v2-up-stale.toml");
+    write_mode(
+        &v2_up_stale_path,
+        toml::to_string(&v2_up_stale_pol)?.as_bytes(),
+        0o600,
+    )?;
+    assert_eq!(
+        compile_store(&v2_up_topo_path, &v2_up_stale_path, &v2_store).err(),
+        Some(AppError::PolicyInvalid)
+    );
+
+    // Carrying forward revocation upgrades v2 -> v3 cleanly preserving epoch 1
+    let mut v2_up_keep_pol = v2_up_base_pol.clone();
+    v2_up_keep_pol.revoked = vec!["seat-peer".to_string()];
+    let v2_up_keep_path = scratch.path().join("v2-up-keep.toml");
+    write_mode(
+        &v2_up_keep_path,
+        toml::to_string(&v2_up_keep_pol)?.as_bytes(),
+        0o600,
+    )?;
+    let up_summary = compile_store(&v2_up_topo_path, &v2_up_keep_path, &v2_store)?;
+    assert_eq!(up_summary.active_generation, 2);
+    assert_eq!(up_summary.revoked_count, 1);
+    let v3_lead_after = load_and_verify_view(&v2_store.join("principals/seat-lead/view.json"))?;
+    assert_eq!(v3_lead_after.schema, SCHEMA_DIRECTORY_VIEW_V3);
+    assert!(v3_lead_after.peers.is_empty());
+    assert_eq!(
+        v3_lead_after.landlord.as_ref().map(|l| l.id.as_str()),
+        Some("owner-alice")
+    );
+    assert_eq!(
+        load_and_verify_view(&v2_store.join("principals/seat-peer/view.json")).err(),
+        Some(AppError::Revoked)
+    );
+
+    // Explicit epoch-bound reinstatement on gen-3 succeeds and advances epoch to 2
+    let mut v2_up_reinstate_pol = v2_up_base_pol;
+    v2_up_reinstate_pol.policy_generation = 3;
+    v2_up_reinstate_pol.reinstatements = vec![ReinstatementEntry {
+        seat: "seat-peer".to_string(),
+        expected_revocation_epoch: 1,
+    }];
+    let v2_up_reinstate_path = scratch.path().join("v2-up-reinstate.toml");
+    write_mode(
+        &v2_up_reinstate_path,
+        toml::to_string(&v2_up_reinstate_pol)?.as_bytes(),
+        0o600,
+    )?;
+    let rein_summary = compile_store(&v2_up_topo_path, &v2_up_reinstate_path, &v2_store)?;
+    assert_eq!(rein_summary.active_generation, 3);
+    assert_eq!(rein_summary.revoked_count, 0);
+    let v3_peer_reinstated =
+        load_and_verify_view(&v2_store.join("principals/seat-peer/view.json"))?;
+    assert_eq!(v3_peer_reinstated.schema, SCHEMA_DIRECTORY_VIEW_V3);
+    let v3_ledger_after: RevocationLedger =
+        serde_json::from_slice(&fs::read(v2_store.join("revocations.json"))?)?;
+    assert_eq!(v3_ledger_after.revocation_epoch, 2);
+    assert!(v3_ledger_after.revoked_seats.is_empty());
 
     // 6. Legacy v1 store delivery compatibility (unbound v1 seat with restricted supervisor
     // MUST NOT break unrelated delivery decisions!) + mandatory `.store.lock` on Mode A readers!
@@ -2457,6 +3968,10 @@ fn cp_pol_005_immediate_revocation_tombstone_and_rollback_refusal()
         Some(AppError::Revoked)
     );
 
+    // 8. Cooperative direct provenance, writer lock-identity contention, concurrent bootstrap
+    // serialization, and malformed landlord registry key checks (covered inside manifest-bound CP-POL-005).
+    verify_cooperative_direct_lock_contention_and_landlord_key()?;
+
     Ok(())
 }
 
@@ -2495,7 +4010,7 @@ fn cp_pol_dense_64x64_meta_publish_and_readback() -> Result<(), Box<dyn std::err
         seats,
     };
 
-    let mut toml_buf = String::with_capacity(210_000);
+    let mut toml_buf = String::with_capacity(215_000);
     toml_buf.push_str("schema = \"pulse-policy/v1\"\npolicy_generation = 1\nrevoked = []\n");
     toml_buf.push_str("grants = [\n");
     let mut grant_count = 0usize;
@@ -2531,6 +4046,9 @@ fn cp_pol_dense_64x64_meta_publish_and_readback() -> Result<(), Box<dyn std::err
         );
     }
     toml_buf.push_str("]\n");
+    toml_buf.push_str(
+        "[landlords.owner-alice]\ndisplay_name = \"Alice Operator\"\nrole = \"Fleet Lead\"\nchannels = [{kind=\"matrix\",target=\"@alice-human:example.invalid\",preferred=true},{kind=\"email\",target=\"alice@example.invalid\"},{kind=\"phone\",target=\"+15550100100\"},{kind=\"handle\",target=\"@alice_ops\"}]\n[seat_landlords]\ns00 = \"owner-alice\"\n",
+    );
     assert!(toml_buf.len() <= MAX_POLICY_FILE_BYTES);
 
     let topo_path = scratch.path().join("topo-dense.json");
@@ -2550,8 +4068,15 @@ fn cp_pol_dense_64x64_meta_publish_and_readback() -> Result<(), Box<dyn std::err
         "compact bitmask GenerationMeta unexpectedly large: {} bytes",
         meta_bytes.len()
     );
+    // Every compact v3 seat projection stays well under MAX_POLICY_FILE_BYTES (256 KiB)
+    for i in 0..64usize {
+        let view_bytes = fs::read(store_path.join(format!("principals/s{i:02}/view.json")))?;
+        assert!(view_bytes.len() <= MAX_POLICY_FILE_BYTES);
+        assert!(!view_bytes.contains(&b'\n'));
+    }
 
     let view = load_seat_from_store(&store_path, peer)?;
+    assert_eq!(view.schema, SCHEMA_DIRECTORY_VIEW_V3);
     assert_eq!(view.caller.seat, "s01");
     assert_eq!(view.visible_peer_count, 62);
     assert!(view.guide_peers_truncated);
@@ -2563,6 +4088,13 @@ fn cp_pol_dense_64x64_meta_publish_and_readback() -> Result<(), Box<dyn std::err
     assert!(dec.permitted);
     assert_eq!(dec.mode, Some(WireRouteMode::AskPeer));
     assert_eq!(dec.bound_generation, 1);
+
+    // Reconcile & emergency revoke on max-density 64-seat compact v3 store both succeed under 256 KiB!
+    reconcile_store(&store_path)?;
+    revoke_seat(&store_path, "s63")?;
+    let view_after_rev = load_and_verify_view(&store_path.join("principals/s01/view.json"))?;
+    assert_eq!(view_after_rev.visible_peer_count, 61);
+    assert!(!view_after_rev.peers.iter().any(|p| p.seat == "s63"));
 
     Ok(())
 }
@@ -2614,6 +4146,11 @@ fn cp_pol_post_staging_fault_preserves_prior_generation() -> Result<(), Box<dyn 
         to: "seat-beta".to_string(),
         observe: true,
         message: true,
+    });
+    pol2.principals.push(PrincipalBinding {
+        uid: 505,
+        seat: "seat-beta".to_string(),
+        execution_class: ExecutionClass::IsolatedWorker,
     });
     let topo2_path = scratch.path().join("topo2.json");
     let pol2_path = scratch.path().join("pol2.toml");
@@ -2685,6 +4222,11 @@ fn cp_pol_crash_recovery_reconcile_store() -> Result<(), Box<dyn std::error::Err
         to: "seat-beta".to_string(),
         observe: true,
         message: true,
+    });
+    pol2.principals.push(PrincipalBinding {
+        uid: 505,
+        seat: "seat-beta".to_string(),
+        execution_class: ExecutionClass::IsolatedWorker,
     });
     let topo2_path = scratch.path().join("topo2.json");
     let pol2_path = scratch.path().join("pol2.toml");
@@ -2844,6 +4386,8 @@ fn cp_pol_post_commit_pre_revocations_crash_consistent_snapshot()
             },
         ],
     };
+    let mut post_seat_ll = BTreeMap::new();
+    post_seat_ll.insert("seat-root".to_string(), "owner-alice".to_string());
     let pol1 = PulsePolicy {
         schema: SCHEMA_PULSE_POLICY.to_string(),
         policy_generation: 1,
@@ -2852,6 +4396,8 @@ fn cp_pol_post_commit_pre_revocations_crash_consistent_snapshot()
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
         channels: BTreeMap::new(),
+        landlords: default_internal_landlords(false),
+        seat_landlords: post_seat_ll,
         grants: vec![
             GrantEntry {
                 from: "seat-alpha".to_string(),
@@ -3080,6 +4626,8 @@ fn cp_pol_missing_current_preserves_existing_history_and_fails_closed()
             },
         ],
     };
+    let mut miss_seat_ll = BTreeMap::new();
+    miss_seat_ll.insert("seat-root".to_string(), "owner-alice".to_string());
     let pol1 = PulsePolicy {
         schema: SCHEMA_PULSE_POLICY.to_string(),
         policy_generation: 1,
@@ -3088,6 +4636,8 @@ fn cp_pol_missing_current_preserves_existing_history_and_fails_closed()
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
         channels: BTreeMap::new(),
+        landlords: default_internal_landlords(false),
+        seat_landlords: miss_seat_ll,
         grants: vec![GrantEntry {
             from: "seat-alpha".to_string(),
             to: "seat-root".to_string(),
@@ -3189,64 +4739,70 @@ fn cp_pol_concurrent_publication_reader_snapshot_consistency()
             },
         ],
     };
-    let make_pol = |policy_gen: u64, beta_revoked: bool| PulsePolicy {
-        schema: SCHEMA_PULSE_POLICY.to_string(),
-        policy_generation: policy_gen,
-        revoked: if beta_revoked {
-            vec!["seat-beta".to_string()]
-        } else {
-            vec![]
-        },
-        contours: BTreeMap::new(),
-        domains: BTreeMap::new(),
-        tools: BTreeMap::new(),
-        channels: BTreeMap::new(),
-        grants: vec![
-            GrantEntry {
-                from: "seat-alpha".to_string(),
-                to: "seat-root".to_string(),
-                observe: true,
-                message: true,
+    let make_pol = |policy_gen: u64, beta_revoked: bool| {
+        let mut seat_landlords = BTreeMap::new();
+        seat_landlords.insert("seat-root".to_string(), "owner-alice".to_string());
+        PulsePolicy {
+            schema: SCHEMA_PULSE_POLICY.to_string(),
+            policy_generation: policy_gen,
+            revoked: if beta_revoked {
+                vec!["seat-beta".to_string()]
+            } else {
+                vec![]
             },
-            GrantEntry {
-                from: "seat-alpha".to_string(),
-                to: "seat-beta".to_string(),
-                observe: true,
-                message: true,
+            contours: BTreeMap::new(),
+            domains: BTreeMap::new(),
+            tools: BTreeMap::new(),
+            channels: BTreeMap::new(),
+            landlords: default_internal_landlords(false),
+            seat_landlords,
+            grants: vec![
+                GrantEntry {
+                    from: "seat-alpha".to_string(),
+                    to: "seat-root".to_string(),
+                    observe: true,
+                    message: true,
+                },
+                GrantEntry {
+                    from: "seat-alpha".to_string(),
+                    to: "seat-beta".to_string(),
+                    observe: true,
+                    message: true,
+                },
+                GrantEntry {
+                    from: "seat-beta".to_string(),
+                    to: "seat-root".to_string(),
+                    observe: true,
+                    message: true,
+                },
+            ],
+            gateways: vec![],
+            principals: vec![
+                PrincipalBinding {
+                    uid: my_uid.wrapping_add(1),
+                    seat: "seat-root".to_string(),
+                    execution_class: ExecutionClass::Owner,
+                },
+                PrincipalBinding {
+                    uid: my_uid,
+                    seat: "seat-alpha".to_string(),
+                    execution_class: ExecutionClass::IsolatedWorker,
+                },
+                PrincipalBinding {
+                    uid: my_uid.wrapping_add(2),
+                    seat: "seat-beta".to_string(),
+                    execution_class: ExecutionClass::IsolatedWorker,
+                },
+            ],
+            reinstatements: if !beta_revoked && policy_gen >= 3 {
+                vec![ReinstatementEntry {
+                    seat: "seat-beta".to_string(),
+                    expected_revocation_epoch: policy_gen - 2,
+                }]
+            } else {
+                vec![]
             },
-            GrantEntry {
-                from: "seat-beta".to_string(),
-                to: "seat-root".to_string(),
-                observe: true,
-                message: true,
-            },
-        ],
-        gateways: vec![],
-        principals: vec![
-            PrincipalBinding {
-                uid: my_uid.wrapping_add(1),
-                seat: "seat-root".to_string(),
-                execution_class: ExecutionClass::Owner,
-            },
-            PrincipalBinding {
-                uid: my_uid,
-                seat: "seat-alpha".to_string(),
-                execution_class: ExecutionClass::IsolatedWorker,
-            },
-            PrincipalBinding {
-                uid: my_uid.wrapping_add(2),
-                seat: "seat-beta".to_string(),
-                execution_class: ExecutionClass::IsolatedWorker,
-            },
-        ],
-        reinstatements: if !beta_revoked && policy_gen >= 3 {
-            vec![ReinstatementEntry {
-                seat: "seat-beta".to_string(),
-                expected_revocation_epoch: policy_gen - 2,
-            }]
-        } else {
-            vec![]
-        },
+        }
     };
 
     let topo_path = scratch.path().join("topo.json");
@@ -3369,6 +4925,8 @@ proptest! {
             generation: 1,
             seats: seats1.clone(),
         };
+        let mut prop_seat_ll = BTreeMap::new();
+        prop_seat_ll.insert("seat-02".to_string(), "owner-alice".to_string());
         let pol1 = PulsePolicy {
             schema: SCHEMA_PULSE_POLICY.to_string(),
             policy_generation: 1,
@@ -3377,6 +4935,8 @@ proptest! {
             domains: BTreeMap::new(),
             tools: BTreeMap::new(),
             channels: BTreeMap::new(),
+            landlords: default_internal_landlords(false),
+            seat_landlords: prop_seat_ll,
             grants: grants1.clone(),
             gateways: vec![],
             principals: vec![],
@@ -3450,4 +5010,439 @@ proptest! {
             prop_assert_eq!(c1.graph.supervisors[0], NO_SEAT);
         }
     }
+}
+
+fn verify_cooperative_direct_lock_contention_and_landlord_key()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scratch = ScratchDir::new("gate2-rem")?;
+    let my_uid = VerifiedPeerUid::from_current_process()?;
+
+    // 1. P0 #1: Root `same_uid_lead` with empty contours + direct landlord AND
+    // unbound `Gateway` with direct landlord MUST preserve self direct provenance across
+    // compile, Mode A store read, reconcile, gen-2 compile, and unrelated seat revocation.
+    let topo = TopologyExport {
+        schema: SCHEMA_TOPOLOGY_EXPORT.to_string(),
+        generation: 1,
+        seats: vec![
+            TopologySeat {
+                id: "seat-lead-root".to_string(),
+                supervisor: None,
+                class: SeatClass::Lead,
+            },
+            TopologySeat {
+                id: "seat-gw-unbound".to_string(),
+                supervisor: None,
+                class: SeatClass::Gateway,
+            },
+            TopologySeat {
+                id: "seat-other".to_string(),
+                supervisor: None,
+                class: SeatClass::Operator,
+            },
+        ],
+    };
+    let mut landlords = BTreeMap::new();
+    landlords.insert(
+        "owner-lead".to_string(),
+        LandlordCardInput {
+            display_name: "Lead Owner".to_string(),
+            role: Some("Primary".to_string()),
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Email,
+                target: "lead-owner@example.invalid".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    landlords.insert(
+        "owner-gw".to_string(),
+        LandlordCardInput {
+            display_name: "Gateway Owner".to_string(),
+            role: None,
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Matrix,
+                target: "@gw-owner:example.invalid".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    landlords.insert(
+        "owner-other".to_string(),
+        LandlordCardInput {
+            display_name: "Other Owner".to_string(),
+            role: None,
+            cooperative_shared: false,
+            channels: vec![LandlordChannelInput {
+                kind: LandlordChannelKind::Email,
+                target: "other-owner@example.invalid".to_string(),
+                preferred: true,
+            }],
+        },
+    );
+    let mut seat_landlords = BTreeMap::new();
+    seat_landlords.insert("seat-lead-root".to_string(), "owner-lead".to_string());
+    seat_landlords.insert("seat-gw-unbound".to_string(), "owner-gw".to_string());
+    seat_landlords.insert("seat-other".to_string(), "owner-other".to_string());
+
+    let pol1 = PulsePolicy {
+        schema: SCHEMA_PULSE_POLICY.to_string(),
+        policy_generation: 1,
+        revoked: vec![],
+        contours: BTreeMap::new(),
+        domains: BTreeMap::new(),
+        tools: BTreeMap::new(),
+        channels: BTreeMap::new(),
+        landlords: landlords.clone(),
+        seat_landlords: seat_landlords.clone(),
+        grants: vec![],
+        gateways: vec![],
+        principals: vec![
+            PrincipalBinding {
+                uid: my_uid.as_raw(),
+                seat: "seat-lead-root".to_string(),
+                execution_class: ExecutionClass::SameUidLead,
+            },
+            PrincipalBinding {
+                uid: my_uid.as_raw().wrapping_add(1),
+                seat: "seat-other".to_string(),
+                execution_class: ExecutionClass::Owner,
+            },
+        ],
+        reinstatements: vec![],
+    };
+
+    let topo_path = scratch.path().join("topo.json");
+    let pol1_path = scratch.path().join("pol1.toml");
+    let store_path = scratch.path().join("store");
+    write_mode(&topo_path, &serde_json::to_vec(&topo)?, 0o600)?;
+    write_mode(&pol1_path, toml::to_string(&pol1)?.as_bytes(), 0o600)?;
+
+    compile_store(&topo_path, &pol1_path, &store_path)?;
+
+    let check_direct_provenance = |store: &Path| -> Result<(), Box<dyn std::error::Error>> {
+        let lead_mode_a = load_seat_from_store(store, my_uid)?;
+        let lead_ll = lead_mode_a.landlord.as_ref().ok_or("lead landlord")?;
+        assert!(!lead_ll.inherited);
+        assert_eq!(lead_ll.source_seat.as_deref(), Some("seat-lead-root"));
+
+        let lead_mode_b = load_and_verify_view(&store.join("principals/seat-lead-root/view.json"))?;
+        let lead_b_ll = lead_mode_b.landlord.as_ref().ok_or("lead b landlord")?;
+        assert!(!lead_b_ll.inherited);
+        assert_eq!(lead_b_ll.source_seat.as_deref(), Some("seat-lead-root"));
+
+        let gw_mode_b =
+            load_and_verify_view(&store.join("principals/seat-gw-unbound/view.json"))?;
+        let gw_ll = gw_mode_b.landlord.as_ref().ok_or("gw landlord")?;
+        assert!(!gw_ll.inherited);
+        assert_eq!(gw_ll.source_seat.as_deref(), Some("seat-gw-unbound"));
+        Ok(())
+    };
+
+    check_direct_provenance(&store_path)?;
+    reconcile_store(&store_path)?;
+    check_direct_provenance(&store_path)?;
+
+    // Gen-2 compile MUST reconcile and succeed without failing direct caller verification
+    let mut pol2 = pol1.clone();
+    pol2.policy_generation = 2;
+    let pol2_path = scratch.path().join("pol2.toml");
+    write_mode(&pol2_path, toml::to_string(&pol2)?.as_bytes(), 0o600)?;
+    let sum2 = compile_store(&topo_path, &pol2_path, &store_path)?;
+    assert_eq!(sum2.active_generation, 2);
+    check_direct_provenance(&store_path)?;
+
+    // Unrelated seat revocation MUST NOT fail on direct cooperative callers
+    let rev_ledger = revoke_seat(&store_path, "seat-other")?;
+    assert_eq!(rev_ledger.revoked_seats, vec!["seat-other".to_string()]);
+    check_direct_provenance(&store_path)?;
+
+    // 2. P1 #2: Deleting `.store.lock` on a finalized store MUST cause BOTH writer paths
+    // (`revoke_seat` and subsequent `compile_store`) to fail closed with `InputCustody`
+    // WITHOUT silently recreating `.store.lock`!
+    let lock_path = store_path.join(".store.lock");
+    assert!(lock_path.is_file());
+    fs::remove_file(&lock_path)?;
+    assert!(!lock_path.exists());
+
+    assert_eq!(
+        revoke_seat(&store_path, "seat-lead-root").err(),
+        Some(AppError::InputCustody)
+    );
+    assert!(
+        !lock_path.exists(),
+        "revoke_seat must not recreate missing .store.lock"
+    );
+
+    let mut pol3 = pol2;
+    pol3.policy_generation = 3;
+    pol3.revoked = vec!["seat-other".to_string()];
+    let pol3_path = scratch.path().join("pol3.toml");
+    write_mode(&pol3_path, toml::to_string(&pol3)?.as_bytes(), 0o600)?;
+    assert_eq!(
+        compile_store(&topo_path, &pol3_path, &store_path).err(),
+        Some(AppError::InputCustody)
+    );
+    assert!(
+        !lock_path.exists(),
+        "compile_store must not recreate missing .store.lock on finalized store"
+    );
+
+    // Explicit owner recovery via reconcile_store recreates `.store.lock`, unblocking gen-3 compile
+    reconcile_store(&store_path)?;
+    assert!(lock_path.is_file());
+    let sum3 = compile_store(&topo_path, &pol3_path, &store_path)?;
+    assert_eq!(sum3.active_generation, 3);
+    check_direct_provenance(&store_path)?;
+
+    // 2b. P1 #1 transaction-lifetime exclusion under mid-flight `.store.lock` unlink:
+    // While an admitted writer holds `StoreLockGuard` (`dir_fd: LOCK_SH` + `.store.lock: LOCK_EX`),
+    // externally unlinking `.store.lock` and launching `reconcile_store` MUST block on `dir_fd`
+    // (cannot recreate `.store.lock` or sweep active staging artifacts!) until the writer drops
+    // its `StoreLockGuard`.
+    {
+        let cur_before = fs::read(store_path.join("current.json"))?;
+        let rev_before = fs::read(store_path.join("revocations.json"))?;
+        let lead_view_before = fs::read(store_path.join("principals/seat-lead-root/view.json"))?;
+        let gw_view_before = fs::read(store_path.join("principals/seat-gw-unbound/view.json"))?;
+
+        let store_dir = DirHandle::open_existing(&store_path, true)?;
+        let old_ino = fs::symlink_metadata(&lock_path)?.ino();
+        let active_writer_guard = store_dir.lock_exclusive_required(".store.lock")?;
+        assert!(
+            !store_dir.try_lock_dir_exclusive_nb()?,
+            "active writer StoreLockGuard must retain dir_fd LOCK_SH blocking LOCK_EX"
+        );
+
+        // Simulate active staging artifact and external mid-transaction unlink of `.store.lock`.
+        let active_stage = store_path.join(".current.json.tmp.999999.1");
+        write_mode(&active_stage, b"{}", 0o600)?;
+        fs::remove_file(&lock_path)?;
+        assert!(!lock_path.exists());
+        assert!(!store_dir.try_lock_dir_exclusive_nb()?);
+
+        let rec_entered = Arc::new(Barrier::new(2));
+        let rec_entered_t = Arc::clone(&rec_entered);
+        let rec_done = Arc::new(AtomicBool::new(false));
+        let rec_done_t = Arc::clone(&rec_done);
+        let store_c = store_path.clone();
+        let rec_handle = thread::spawn(move || {
+            rec_entered_t.wait();
+            let res = reconcile_store(&store_c);
+            rec_done_t.store(true, Ordering::SeqCst);
+            res
+        });
+        rec_entered.wait();
+        for _ in 0..32 {
+            thread::yield_now();
+        }
+        assert!(
+            !rec_done.load(Ordering::SeqCst),
+            "reconcile_store must not overlap active writer transaction"
+        );
+        assert!(
+            !lock_path.exists(),
+            "reconcile_store must not recreate .store.lock while writer holds dir_fd LOCK_SH"
+        );
+        assert!(
+            active_stage.exists(),
+            "reconcile_store must not sweep active writer staging artifact"
+        );
+
+        // Writer cleans up its own staging file and finishes transaction -> reconcile unblocks!
+        fs::remove_file(&active_stage)?;
+        drop(active_writer_guard);
+        rec_handle.join().map_err(|_| "reconcile thread panicked")??;
+        assert!(rec_done.load(Ordering::SeqCst));
+        let new_ino = fs::symlink_metadata(&lock_path)?.ino();
+        assert_ne!(old_ino, new_ino);
+        assert_eq!(fs::symlink_metadata(&lock_path)?.nlink(), 1);
+        assert_eq!(fs::read(store_path.join("current.json"))?, cur_before);
+        assert_eq!(fs::read(store_path.join("revocations.json"))?, rev_before);
+        assert_eq!(
+            fs::read(store_path.join("principals/seat-lead-root/view.json"))?,
+            lead_view_before
+        );
+        assert_eq!(
+            fs::read(store_path.join("principals/seat-gw-unbound/view.json"))?,
+            gw_view_before
+        );
+    }
+
+    // 2c. P2 deterministic post-open/pre-flock contention verification (zero sleeps!):
+    // Synchronize via explicit post-open/pre-flock checkpoint proving BOTH `revoke_seat` and
+    // gen-4 `compile_store` opened & validated `old_ino` before `.store.lock` is unlinked and
+    // replaced with a distinct inode; post-acquisition `verify_locked_inode` MUST fail closed
+    // with `InputCustody` while preserving generation, ledger, and managed views byte-for-byte!
+    {
+        let cur_before = fs::read(store_path.join("current.json"))?;
+        let rev_before = fs::read(store_path.join("revocations.json"))?;
+        let lead_view_before = fs::read(store_path.join("principals/seat-lead-root/view.json"))?;
+        let gw_view_before = fs::read(store_path.join("principals/seat-gw-unbound/view.json"))?;
+
+        let store_dir = DirHandle::open_existing(&store_path, true)?;
+        let old_ino = fs::symlink_metadata(&lock_path)?.ino();
+        let ext_file_lock = store_dir.lock_file_only_for_test(".store.lock")?;
+        let post_open = Arc::new(Barrier::new(2));
+        let post_open_t = Arc::clone(&post_open);
+        let store_c = store_path.clone();
+        let waiter = thread::spawn(move || {
+            revoke_seat_with_lock_hook(&store_c, "seat-lead-root", move || {
+                post_open_t.wait();
+            })
+        });
+        // Deterministic checkpoint: waiter has opened & validated `old_ino`, immediately before `flock`.
+        post_open.wait();
+        fs::remove_file(&lock_path)?;
+        write_mode(&lock_path, b"", 0o600)?;
+        let new_ino = fs::symlink_metadata(&lock_path)?.ino();
+        assert_ne!(old_ino, new_ino);
+        drop(ext_file_lock);
+        let rev_res = waiter.join().map_err(|_| "revoke waiter panicked")?;
+        assert_eq!(rev_res.err(), Some(AppError::InputCustody));
+        assert_eq!(fs::read(store_path.join("current.json"))?, cur_before);
+        assert_eq!(fs::read(store_path.join("revocations.json"))?, rev_before);
+        assert_eq!(
+            fs::read(store_path.join("principals/seat-lead-root/view.json"))?,
+            lead_view_before
+        );
+        assert_eq!(
+            fs::read(store_path.join("principals/seat-gw-unbound/view.json"))?,
+            gw_view_before
+        );
+        check_direct_provenance(&store_path)?;
+    }
+
+    {
+        let mut pol4 = pol3.clone();
+        pol4.policy_generation = 4;
+        let pol4_path = scratch.path().join("pol4.toml");
+        write_mode(&pol4_path, toml::to_string(&pol4)?.as_bytes(), 0o600)?;
+
+        let cur_before = fs::read(store_path.join("current.json"))?;
+        let rev_before = fs::read(store_path.join("revocations.json"))?;
+        let lead_view_before = fs::read(store_path.join("principals/seat-lead-root/view.json"))?;
+        let gw_view_before = fs::read(store_path.join("principals/seat-gw-unbound/view.json"))?;
+
+        let store_dir = DirHandle::open_existing(&store_path, true)?;
+        let old_ino = fs::symlink_metadata(&lock_path)?.ino();
+        let ext_file_lock = store_dir.lock_file_only_for_test(".store.lock")?;
+        let post_open = Arc::new(Barrier::new(2));
+        let post_open_t = Arc::clone(&post_open);
+        let topo_c = topo_path.clone();
+        let pol4_c = pol4_path.clone();
+        let store_c = store_path.clone();
+        let waiter = thread::spawn(move || {
+            compile_store_with_lock_hook(&topo_c, &pol4_c, &store_c, move || {
+                post_open_t.wait();
+            })
+        });
+        post_open.wait();
+        fs::remove_file(&lock_path)?;
+        write_mode(&lock_path, b"", 0o600)?;
+        let new_ino = fs::symlink_metadata(&lock_path)?.ino();
+        assert_ne!(old_ino, new_ino);
+        drop(ext_file_lock);
+        let comp_res = waiter.join().map_err(|_| "compile waiter panicked")?;
+        assert_eq!(comp_res.err(), Some(AppError::InputCustody));
+        assert_eq!(fs::read(store_path.join("current.json"))?, cur_before);
+        assert_eq!(fs::read(store_path.join("revocations.json"))?, rev_before);
+        assert_eq!(
+            fs::read(store_path.join("principals/seat-lead-root/view.json"))?,
+            lead_view_before
+        );
+        assert_eq!(
+            fs::read(store_path.join("principals/seat-gw-unbound/view.json"))?,
+            gw_view_before
+        );
+    }
+
+    // 2d. P1 #1 concurrent fresh bootstrap serialization (8 barrier-synchronized pairs):
+    for iter in 0..8usize {
+        let boot_store = scratch.path().join(format!("concurrent-boot-store-{iter}"));
+        fs::create_dir_all(&boot_store)?;
+        fs::set_permissions(&boot_store, fs::Permissions::from_mode(0o700))?;
+        let barrier = Arc::new(Barrier::new(2));
+        let mut handles = Vec::with_capacity(2);
+        for _ in 0..2 {
+            let b = Arc::clone(&barrier);
+            let t = topo_path.clone();
+            let p = pol1_path.clone();
+            let s = boot_store.clone();
+            handles.push(thread::spawn(move || {
+                b.wait();
+                compile_store(&t, &p, &s)
+            }));
+        }
+        let mut results = Vec::with_capacity(2);
+        for h in handles {
+            results.push(h.join().map_err(|_| "bootstrap thread panicked")?);
+        }
+        let ok_count = results.iter().filter(|r| r.is_ok()).count();
+        let rb_count = results
+            .iter()
+            .filter(|r| matches!(r, Err(AppError::GenerationRollback)))
+            .count();
+        assert_eq!(ok_count, 1, "iter {iter}: {results:?}");
+        assert_eq!(rb_count, 1, "iter {iter}: {results:?}");
+        assert_eq!(fs::symlink_metadata(boot_store.join(".store.lock"))?.nlink(), 1);
+        check_direct_provenance(&boot_store)?;
+    }
+
+    // 2e. P3 orphan `.store.lock.init.<pid>.<seq>` EEXIST collision recovery fixture:
+    // Pre-seed orphaned initializer files matching the next PID/sequence numbers; bootstrap
+    // MUST retry with fresh sequence numbers, publish gen-1 cleanly, and sweep the orphans!
+    {
+        let orphan_store = scratch.path().join("orphan-init-collision-store");
+        fs::create_dir_all(&orphan_store)?;
+        fs::set_permissions(&orphan_store, fs::Permissions::from_mode(0o700))?;
+        let pid = std::process::id();
+        let seq = next_tmp_seq_for_test();
+        let orphan0 = orphan_store.join(format!(".store.lock.init.{pid}.{seq}"));
+        let orphan1 = orphan_store.join(format!(".store.lock.init.{pid}.{}", seq + 1));
+        write_mode(&orphan0, b"", 0o600)?;
+        write_mode(&orphan1, b"", 0o600)?;
+
+        let sum = compile_store(&topo_path, &pol1_path, &orphan_store)?;
+        assert_eq!(sum.active_generation, 1);
+        assert!(orphan_store.join(".store.lock").is_file());
+        assert_eq!(fs::symlink_metadata(orphan_store.join(".store.lock"))?.nlink(), 1);
+        assert!(!orphan0.exists(), "orphan initializer 0 must be swept");
+        assert!(!orphan1.exists(), "orphan initializer 1 must be swept");
+        check_direct_provenance(&orphan_store)?;
+    }
+
+    // 3. P2 #5: Malformed `[landlords."bad..id"]` registry key returns deterministic `LandlordInvalid`
+    // in BOTH `compile_store` and offline `simulate_route`.
+    let bad_ll_pol_toml = r#"
+schema = "pulse-policy/v1"
+policy_generation = 1
+
+[landlords."bad..id"]
+display_name = "Bad Key Owner"
+channels = [{ kind = "email", target = "bad-key@example.invalid", preferred = true }]
+
+[seat_landlords]
+seat-other = "bad..id"
+"#;
+    let bad_ll_pol_path = scratch.path().join("bad-ll-key.toml");
+    let bad_ll_store = scratch.path().join("bad-ll-store");
+    write_mode(&bad_ll_pol_path, bad_ll_pol_toml.as_bytes(), 0o600)?;
+    assert_eq!(
+        compile_store(&topo_path, &bad_ll_pol_path, &bad_ll_store).err(),
+        Some(AppError::LandlordInvalid)
+    );
+    assert_eq!(
+        simulate_route(&topo_path, &bad_ll_pol_path, "seat-other", "seat-lead-root").err(),
+        Some(AppError::LandlordInvalid)
+    );
+
+    Ok(())
+}
+
+#[test]
+fn cp_gate2_remediation_cooperative_direct_lock_and_landlord_key()
+-> Result<(), Box<dyn std::error::Error>> {
+    verify_cooperative_direct_lock_contention_and_landlord_key()
 }

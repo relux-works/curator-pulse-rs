@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use pulse_cli::compiler::{build_compiled_policy, compile_store, load_and_verify_view};
 use pulse_cli::readiness::probe_readiness;
 use pulse_cli::schema::{
-    ChannelEndpoint, ChannelKind, GrantEntry, PulsePolicy, Readiness, SCHEMA_PULSE_POLICY,
-    SCHEMA_TOPOLOGY_EXPORT, SeatClass, TopologyExport, TopologySeat,
+    ChannelEndpointInput, ChannelKind, GrantEntry, LandlordCardInput, LandlordChannelInput,
+    LandlordChannelKind, PulsePolicy, Readiness, SCHEMA_PULSE_POLICY, SCHEMA_TOPOLOGY_EXPORT,
+    SeatClass, TopologyExport, TopologySeat,
 };
 use pulse_core::{MAX_GUIDE_BYTES, MAX_GUIDE_PEERS};
 use serde::Serialize;
@@ -318,24 +319,63 @@ fn build_worst_case_64_seat_fixture() -> (TopologyExport, PulsePolicy) {
 
     let seat_endpoints = |i: usize, id: &str| {
         vec![
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::CuratorHost,
                 target: id.to_string(),
+                preferred: i.is_multiple_of(2),
             },
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: format!("@seat-{i:02}:fleet.example"),
+                preferred: !i.is_multiple_of(2),
             },
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: format!("!room-{i:02}:fleet.example"),
+                preferred: false,
             },
-            ChannelEndpoint {
+            ChannelEndpointInput {
                 kind: ChannelKind::Matrix,
                 target: format!("!backup-{i:02}:fleet.example:8448"),
+                preferred: false,
             },
         ]
     };
+
+    let landlord_id = format!("owner-{}", "z".repeat(58));
+    let mut landlords = BTreeMap::new();
+    landlords.insert(
+        landlord_id.clone(),
+        LandlordCardInput {
+            display_name: format!("Alice Operator {}", "x".repeat(49)),
+            role: Some(format!("Fleet Accountability Lead {}", "r".repeat(38))),
+            cooperative_shared: false,
+            channels: vec![
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Matrix,
+                    target: format!("@alice-{}:{}.example", "h".repeat(56), "d".repeat(56)),
+                    preferred: true,
+                },
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Email,
+                    target: "alice@example.invalid".to_string(),
+                    preferred: false,
+                },
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Phone,
+                    target: "+15550100100".to_string(),
+                    preferred: false,
+                },
+                LandlordChannelInput {
+                    kind: LandlordChannelKind::Handle,
+                    target: "@alice_ops".to_string(),
+                    preferred: false,
+                },
+            ],
+        },
+    );
+    let mut seat_landlords = BTreeMap::new();
+    seat_landlords.insert(root_id.clone(), landlord_id);
 
     seats.push(TopologySeat {
         id: root_id.clone(),
@@ -384,6 +424,8 @@ fn build_worst_case_64_seat_fixture() -> (TopologyExport, PulsePolicy) {
         domains: BTreeMap::new(),
         tools: BTreeMap::new(),
         channels,
+        landlords,
+        seat_landlords,
         grants,
         gateways: vec![],
         principals: vec![],
