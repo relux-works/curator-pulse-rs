@@ -355,10 +355,10 @@
   "counts": {
     "conformance_only": 17,
     "gap": 0,
-    "proven": 14,
-    "rules_total": 31,
+    "proven": 18,
+    "rules_total": 35,
     "specs": 7,
-    "theorems_check_axioms_gated": 14
+    "theorems_check_axioms_gated": 18
   },
   "dirty": false,
   "extraction_tool_versions": {
@@ -369,18 +369,18 @@
   },
   "freshness_mode": "live",
   "leaves": {
-    "aeneas_lean_sha256": "0ca9d0e23ad9f40d02f29538dcef310a2bf6accbb8e40348d5bcfc00a709b942",
-    "check_axioms_sha256": "3aa282e1020986c920561341c0708cb1a8e7179e857ec69a837ccc7e5929a41d",
-    "inputs_sha256": "b1825fd5ba16a7dc22ce523fdf161440e44f95eea23a057a174fb8777360620d",
-    "manifest_rules_sha256": "434c8af1c6c0fa6eb73b78a0e145eaea136448fc24b0db6ce03d7f4eb1dd555d",
-    "proofs_lean_sha256": "bed4e3ec604c0c2b07988dfa0b272627b049505b0242ebd8c265ad7fb63c99a9",
-    "rust_core_files_sha256": "ccad5aad9b3a98ed534e22c5e1efdaf852ce2e1d3d28e8c51513ae798c25349d",
-    "shell_crates_sha256": "c8e09061903be2b92bee65f86680b5c25f470ec57747a26a63bf3d7e32408d78",
-    "spec_revs_sha256": "bf6a3cab63e42d4adde29f5abd8defa78a9a5f2589930befac61fabad348b4e4",
-    "test_crates_sha256": "c8e09061903be2b92bee65f86680b5c25f470ec57747a26a63bf3d7e32408d78"
+    "aeneas_lean_sha256": "b7ec777720886400a0b11c14a402faf794b237632effab9242a8f9e61f0d5905",
+    "check_axioms_sha256": "8d6286b07fc50ca6858d59e4bb38e2052404fa25b825230243ac8ed29c4e35d9",
+    "inputs_sha256": "5dcfba2b324b569a7f695e6e5d4fbe09f5b99b2e983f18c7e474b2db8a1138ef",
+    "manifest_rules_sha256": "fb2569bcbe2718badbde898cbff0a1d57a939208e989928b08c8e6f4fd3777db",
+    "proofs_lean_sha256": "5cfeb270cf667596ab7ac93807454709c9a5c5ad900f354d6e4f8e5ce26c01e1",
+    "rust_core_files_sha256": "533fa5ee32ab4cda5301c8ccda4d7e8a7fa344d68d4c3d6735b1c317bfd11090",
+    "shell_crates_sha256": "df11808488e27f2519ab331cc6d5543dd39ed67967c914b3d9b3eeb6c5540ba9",
+    "spec_revs_sha256": "15fe7e7ba0d956a786ec694de738e140caba968a1ab7225a3e0e1ee6ecfb8f3d",
+    "test_crates_sha256": "df11808488e27f2519ab331cc6d5543dd39ed67967c914b3d9b3eeb6c5540ba9"
   },
   "project": "curator-pulse-rs",
-  "proof_tree_sha256": "af166f00fcc749d38e47bb94aca4700510e7bb39d546ad2fbcd115108681b28d",
+  "proof_tree_sha256": "0814f8cd890ac5eb0437528722cd277b04ea8d97e6c42cb950ed67d8289cc7fb",
   "schema_version": 3,
   "shell_seam_audit": {
     "audited_targets": [
@@ -397,14 +397,24 @@
         "target_name": "curator-pulse"
       }
     ],
-    "direct_call_count": 14,
+    "direct_call_count": 18,
     "model_only_count": 0,
     "resolved_calls": [
       {
         "col": 9,
         "core_symbol": "pulse_core::render::render_guide_block",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 132,
+        "line": 137,
+        "package": "pulse-cli",
+        "resolution_kind": "qualified",
+        "target_kind": "lib",
+        "target_name": "pulse_cli"
+      },
+      {
+        "col": 20,
+        "core_symbol": "pulse_core::render::render_guide_block_with_landlord",
+        "file": "crates/pulse-cli/src/compiler.rs",
+        "line": 155,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -414,7 +424,7 @@
         "col": 5,
         "core_symbol": "pulse_core::supervision::validate_supervision",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 463,
+        "line": 601,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -424,7 +434,37 @@
         "col": 5,
         "core_symbol": "pulse_core::supervision::validate_policy",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 465,
+        "line": 603,
+        "package": "pulse-cli",
+        "resolution_kind": "qualified",
+        "target_kind": "lib",
+        "target_name": "pulse_cli"
+      },
+      {
+        "col": 5,
+        "core_symbol": "pulse_core::landlord::validate_landlords",
+        "file": "crates/pulse-cli/src/compiler.rs",
+        "line": 604,
+        "package": "pulse-cli",
+        "resolution_kind": "qualified",
+        "target_kind": "lib",
+        "target_name": "pulse_cli"
+      },
+      {
+        "col": 23,
+        "core_symbol": "pulse_core::landlord::resolve_effective_landlord",
+        "file": "crates/pulse-cli/src/compiler.rs",
+        "line": 612,
+        "package": "pulse-cli",
+        "resolution_kind": "qualified",
+        "target_kind": "lib",
+        "target_name": "pulse_cli"
+      },
+      {
+        "col": 22,
+        "core_symbol": "pulse_core::visibility::project_view",
+        "file": "crates/pulse-cli/src/compiler.rs",
+        "line": 784,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -434,7 +474,7 @@
         "col": 24,
         "core_symbol": "pulse_core::supervision::escalation_chain",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 483,
+        "line": 858,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -444,7 +484,7 @@
         "col": 28,
         "core_symbol": "pulse_core::visibility::effective_observe_mask",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 485,
+        "line": 860,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -454,7 +494,7 @@
         "col": 28,
         "core_symbol": "pulse_core::routing::effective_message_mask",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 487,
+        "line": 862,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -464,7 +504,7 @@
         "col": 24,
         "core_symbol": "pulse_core::visibility::project_view",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 489,
+        "line": 864,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -474,7 +514,7 @@
         "col": 38,
         "core_symbol": "pulse_core::visibility::can_observe",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 539,
+        "line": 948,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -484,7 +524,7 @@
         "col": 5,
         "core_symbol": "pulse_core::supervision::validate_policy",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 2053,
+        "line": 2791,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -494,7 +534,7 @@
         "col": 11,
         "core_symbol": "pulse_core::visibility::can_observe",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 2300,
+        "line": 3038,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -504,7 +544,7 @@
         "col": 26,
         "core_symbol": "pulse_core::routing::check_route",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 2339,
+        "line": 3077,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -514,7 +554,7 @@
         "col": 16,
         "core_symbol": "pulse_core::routing::check_local_route",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 2468,
+        "line": 3241,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -524,7 +564,7 @@
         "col": 11,
         "core_symbol": "pulse_core::routing::check_route",
         "file": "crates/pulse-cli/src/compiler.rs",
-        "line": 2520,
+        "line": 3332,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -534,7 +574,17 @@
         "col": 5,
         "core_symbol": "pulse_core::render::validate_label",
         "file": "crates/pulse-cli/src/schema.rs",
-        "line": 51,
+        "line": 64,
+        "package": "pulse-cli",
+        "resolution_kind": "qualified",
+        "target_kind": "lib",
+        "target_name": "pulse_cli"
+      },
+      {
+        "col": 5,
+        "core_symbol": "pulse_core::render::validate_contact_ascii",
+        "file": "crates/pulse-cli/src/schema.rs",
+        "line": 80,
         "package": "pulse-cli",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -548,14 +598,18 @@
     "unresolved_possible_calls": [],
     "waived_unresolved_calls": []
   },
-  "snapshot_sha256": "1fa64681e9eede7751325ea187199dbba1e547da5f878b4637e39cc8dbbf47f3",
-  "source_rev": "085ef3548303e43ed1935b4f78eaa07b821af95c",
+  "snapshot_sha256": "4af9fe2039a1f149a2c704afbee1fa6d6a60f911e0137879ce92566f0378e95a",
+  "source_rev": "bd01431e3911a25da17f9ed6dae10213cfaec4e8",
   "strict_fspec": true,
   "strict_shell_seam": true,
   "theorem_bindings": [
     [
       "PulseCore.Proofs.accepted_graph_acyclic",
       "supervision.validate_supervision"
+    ],
+    [
+      "PulseCore.Proofs.contact_ascii_safe",
+      "render.validate_contact_ascii"
     ],
     [
       "PulseCore.Proofs.default_deny",
@@ -572,6 +626,14 @@
     [
       "PulseCore.Proofs.hidden_graph_noninterference",
       "visibility.project_view"
+    ],
+    [
+      "PulseCore.Proofs.landlord_inheritance_and_noninterference",
+      "landlord.resolve_effective_landlord"
+    ],
+    [
+      "PulseCore.Proofs.landlord_total_accountability",
+      "landlord.validate_landlords"
     ],
     [
       "PulseCore.Proofs.local_route_refines_full_route",
@@ -606,16 +668,23 @@
       "visibility.can_observe"
     ],
     [
+      "PulseCore.Proofs.projection_with_landlord_bounded",
+      "render.render_guide_block_with_landlord"
+    ],
+    [
       "PulseCore.Proofs.route_requires_grant",
       "routing.check_route"
     ]
   ],
   "theorems": [
     "PulseCore.Proofs.accepted_graph_acyclic",
+    "PulseCore.Proofs.contact_ascii_safe",
     "PulseCore.Proofs.default_deny",
     "PulseCore.Proofs.escalation_terminates",
     "PulseCore.Proofs.guest_gateway_only",
     "PulseCore.Proofs.hidden_graph_noninterference",
+    "PulseCore.Proofs.landlord_inheritance_and_noninterference",
+    "PulseCore.Proofs.landlord_total_accountability",
     "PulseCore.Proofs.local_route_refines_full_route",
     "PulseCore.Proofs.message_implies_observe",
     "PulseCore.Proofs.no_self_supervision",
@@ -624,6 +693,7 @@
     "PulseCore.Proofs.projection_bounded",
     "PulseCore.Proofs.projection_complete",
     "PulseCore.Proofs.projection_sound",
+    "PulseCore.Proofs.projection_with_landlord_bounded",
     "PulseCore.Proofs.route_requires_grant"
   ],
   "verified_specs": {
@@ -637,27 +707,31 @@
       ]
     },
     "FSPEC-002": {
-      "head_revision_id": "rev_ykisugfvff72wcjf52lber75ny",
+      "head_revision_id": "rev_pp7t7phyhqnqei3axza2s2as7i",
       "rule_ids": [
         "CP-SUP-001",
         "CP-SUP-002",
         "CP-SUP-003",
-        "CP-SUP-004"
+        "CP-SUP-004",
+        "CP-SUP-005",
+        "CP-SUP-006"
       ]
     },
     "FSPEC-003": {
-      "head_revision_id": "rev_couhajf6rvgthszsefdjkt5q3y",
+      "head_revision_id": "rev_rz5s25au7ulmqhryfypvkj5qji",
       "rule_ids": [
         "CP-RTE-001",
         "CP-RTE-002",
         "CP-RTE-003",
         "CP-RTE-004",
         "CP-RTE-005",
-        "CP-RTE-006"
+        "CP-RTE-006",
+        "CP-RTE-007",
+        "CP-RTE-008"
       ]
     },
     "SPEC-001": {
-      "head_revision_id": "rev_aifzdm4h24ku5e57ohhyx4uvhq",
+      "head_revision_id": "rev_tb5kt53cg4ytlfco7m2dq66ogu",
       "rule_ids": [
         "CP-POL-001",
         "CP-POL-002",
@@ -667,7 +741,7 @@
       ]
     },
     "SPEC-002": {
-      "head_revision_id": "rev_r56dg232yp3sezfew4kyzxvok4",
+      "head_revision_id": "rev_gcwtzgunnw33omt6jqfm2jxv7y",
       "rule_ids": [
         "CP-AUTH-001",
         "CP-AUTH-002",
@@ -676,7 +750,7 @@
       ]
     },
     "SPEC-003": {
-      "head_revision_id": "rev_brsuaoe2goiopegdf45soudwue",
+      "head_revision_id": "rev_ooksrg7ouidzign2ps2dyo26g4",
       "rule_ids": [
         "CP-VIEW-001",
         "CP-VIEW-002",
@@ -685,7 +759,7 @@
       ]
     },
     "SPEC-004": {
-      "head_revision_id": "rev_egzlldluii4fg7xpatzjosxyci",
+      "head_revision_id": "rev_ggd5bw32ky2e74r2vesptyqxi4",
       "rule_ids": [
         "CP-DELIV-001",
         "CP-DELIV-002",
